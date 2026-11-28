@@ -3389,7 +3389,7 @@ def main() -> None:
 
                 # فحص سعر جوجل: لو وُجد سعر أرخص في جوجل -> رفض فوري
                 # للإلكترونيات ذات الموديل الدقيق: أي سعر أرخص فعلياً (>0.3%) يُسقط الصفقة — معيار المستخدم: الأرخص موثقاً فقط
-                g_thr = 0.997 if (cand.get("exact_model") and cand.get("category", "") in STRICT_MATCH_CATS) else 0.96
+                g_thr = 0.997 if ((cand.get("exact_model") and cand.get("category", "") in STRICT_MATCH_CATS) or cand.get("price_via_listing") or cand.get("price_via_ark_only")) else 0.96
                 if google_p > 0 and google_p <= cand["price"] * g_thr:
                     google_caught_this_run += 1
                     diag["reject_reasons"]["cheaper_on_google"] += 1
