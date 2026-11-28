@@ -776,6 +776,7 @@ CANONICAL_AR_NAMES = {
     "dream2000": "دريم 2000",
     "btech": "بي تك",
     "raya": "راية",
+    "carrefour": "كارفور مصر",
     "google": "نتائج جوجل"
 }
 
@@ -2535,6 +2536,90 @@ def sid_is_walled_fallback(cand: dict) -> bool:
         and bool(cand.get("exact_model")) and bool(cand.get("ark_disc"))
 
 
+# ================= كارفور مصر: مرجع أسعار السوبرماركت (بحث عادي، بدون أي التفاف) =================
+CARREFOUR_BUDGET_PER_SCAN = 60
+_CARREFOUR_CACHE: Dict[str, List[Tuple[str, int]]] = {}
+_CARREFOUR_STATE = {"used": 0}
+_CARREFOUR_LOCK = threading.Lock()
+_CARREFOUR_LAST = [0.0]
+_UNIT_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(كجم|كيلو|كغ|kg|جم|جرام|غرام|gm|g|مل|ml|لتر|ltr|l)(?![a-z])", re.I)
+_CARR_ITEM_RE = re.compile(r'href="(/mafegy/ar/[^"]+/p/\d+)[^"]*"><span[^>]*>([^<]{3,200})</span></a>(.{0,900}?)EGP</span><span[^>]*>([\d,\.]+)</span>', re.S)
+
+
+def _grocery_size_sig(text: str) -> Tuple[float, int]:
+    """(الحجم بالجرام/مل، عدد العبوات) من عنوان. (0,1) إن لم يوجد حجم."""
+    t = normalize_text(text.translate(_TRANS)) if text else ""
+    t = text.translate(_TRANS).lower() if text else ""
+    size = 0.0
+    for m in _UNIT_RE.finditer(t):
+        v = float(m.group(1))
+        u = m.group(2).lower()
+        if u in ("كجم", "كيلو", "كغ", "kg", "لتر", "ltr", "l"):
+            v *= 1000
+        if v > 0:
+            size = v
+            break
+    cnt = 1
+    mc = re.search(r"(?:[x×*]\s*(\d{1,2})\b)|(?:\b(\d{1,2})\s*[x×*])|(?:(\d{1,2})\s*(?:قطع|قطعه|قطعة|علب|عبوات|عبوة|pcs|pack))", t)
+    if mc:
+        cnt = safe_int(next(g for g in mc.groups() if g), default=1) or 1
+    return size, cnt
+
+
+def _grocery_tokens(text: str) -> Set[str]:
+    t = normalize_text(text.translate(_TRANS)) if text else ""
+    return {w for w in re.findall(r"[a-z\u0600-\u06ff]{2,}", t) if w not in ("من", "في", "مع", "جم", "كجم", "مل", "لتر", "ml", "gm", "kg", "pack", "جرام")}
+
+
+def carrefour_reference_price(it: dict) -> int:
+    """أقل سعر في كارفور لنفس المنتج (نفس الحجم وعدد العبوات وكلمات الاسم). 0 إن لم يوجد/لم يُفحص."""
+    title = str(it.get("title", ""))
+    size, cnt = _grocery_size_sig(title)
+    toks = _grocery_tokens(title)
+    if size <= 0 or len(toks) < 2:
+        return 0
+    qwords = [w for w in re.findall(r"[a-z\u0600-\u06ff]{2,}", normalize_text(title.translate(_TRANS))) if w in toks][:5]
+    key = " ".join(qwords)
+    with _CARREFOUR_LOCK:
+        res = _CARREFOUR_CACHE.get(key)
+    if res is None:
+        with _CARREFOUR_LOCK:
+            if _CARREFOUR_STATE["used"] >= CARREFOUR_BUDGET_PER_SCAN:
+                return 0
+            _CARREFOUR_STATE["used"] += 1
+            gap = 1.2 - (time.time() - _CARREFOUR_LAST[0])
+            if gap > 0:
+                time.sleep(gap)
+            _CARREFOUR_LAST[0] = time.time()
+        res = []
+        try:
+            url = "https://www.carrefouregypt.com/mafegy/ar/search?keyword=" + urllib.parse.quote(key)
+            r = cffi_requests.get(url, headers={"Accept-Language": AR_LANG}, impersonate="chrome131", timeout=15) if HAS_CFFI else requests.get(url, headers={"User-Agent": random.choice(UA_LIST)}, timeout=15)
+            if r.status_code == 200 and len(r.text) > 20000:
+                for m in _CARR_ITEM_RE.finditer(r.text):
+                    pr = safe_float(m.group(4).replace(",", ""))
+                    if pr > 0:
+                        res.append((m.group(2).strip(), int(round(pr))))
+            else:
+                FETCH_FAIL["carrefour"][f"status_{r.status_code}"] += 1
+        except Exception as _e:
+            FETCH_FAIL["carrefour"]["exc_" + type(_e).__name__] += 1
+            return 0
+        with _CARREFOUR_LOCK:
+            _CARREFOUR_CACHE[key] = res
+    best = 0
+    for t2, p2 in res:
+        s2, c2 = _grocery_size_sig(t2)
+        if s2 != size or c2 != cnt:
+            continue
+        t2k = _grocery_tokens(t2)
+        ov = len(toks & t2k)
+        if ov >= 2 and ov >= 0.6 * min(len(toks), len(t2k)):
+            if best == 0 or p2 < best:
+                best = p2
+    return best
+
+
 def recheck_own_prices(cand: dict) -> Tuple[int, int]:
     """إعادة فحص صفحة المنتج نفسها مباشرة (بدون بروكسي/كاش) قبل أي إرسال. يرجع (السعر الحالي، السعر المشطوب)."""
     link = cand.get("clean_link") or cand.get("link", "")
@@ -3249,6 +3334,13 @@ def main() -> None:
                             p_m = safe_int(rec_m[0])
                             if it["price"] * 0.45 <= p_m <= it["price"] * 2.25:
                                 comp_prices.append((p_m, c_st))
+
+                if item_cat == "GROC" and it["price"] >= 50 and my_canon != "carrefour":
+                    _cp = carrefour_reference_price(it)
+                    if _cp > 0:
+                        diag["reject_reasons"]["carrefour_ref_found"] += 1
+                        if it["price"] * 0.45 <= _cp <= it["price"] * 2.25:
+                            comp_prices.append((_cp, "carrefour"))
 
                 if comp_prices:
                     comp_prices.sort(key=lambda x: x[0])
