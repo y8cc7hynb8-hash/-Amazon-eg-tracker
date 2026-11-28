@@ -754,6 +754,8 @@ def get_canonical_store_id(store_str: str) -> str:
         return "noon"
     if any(k in s for k in ("jumia", "جوميا")):
         return "jumia"
+    if any(k in s for k in ("carrefour", "كارفور")):
+        return "carrefour"
     if any(k in s for k in ("2b", "تو بي")):
         return "2b"
     if any(k in s for k in ("raneen", "رنين")):
@@ -2620,6 +2622,29 @@ def carrefour_reference_price(it: dict) -> int:
     return best
 
 
+_CARR_LIST_RE = re.compile(r'href="(/mafegy/ar/[^"]+/p/\d+)[^"]*"><span[^>]*>([^<]{3,200})</span></a>(.{0,900}?)EGP</span><span[^>]*>([\d,\.]+)</span>(?:<div[^>]*line-through[^>]*>([\d,\.]+)</div>)?', re.S)
+
+
+def extract_carrefour_items(html_text: str, custom_blocked: Set[str], custom_bigrams: Set[str], hint_cat: str = "", kw_tag: str = "") -> List[dict]:
+    items: List[dict] = []
+    seen = set()
+    for m in _CARR_LIST_RE.finditer(html_text or ""):
+        link = "https://www.carrefouregypt.com" + m.group(1)
+        if link in seen:
+            continue
+        title = clean_title(m.group(2).strip())
+        if len(title) < 5 or has_installment_or_blocked(title, custom_blocked, custom_bigrams):
+            continue
+        cur = int(round(safe_float(m.group(4).replace(",", ""))))
+        old = int(round(safe_float((m.group(5) or "0").replace(",", ""))))
+        if cur < MIN_PRODUCT_PRICE_GLOBAL:
+            continue
+        seen.add(link)
+        items.append({"title": title, "price": cur, "old": old if old > cur else 0, "link": link, "coupon": "",
+                      "has_event_badge": False, "rating": 0.0, "reviews": 0, "hint_cat": hint_cat, "kw": kw_tag})
+    return items
+
+
 def recheck_own_prices(cand: dict) -> Tuple[int, int]:
     """إعادة فحص صفحة المنتج نفسها مباشرة (بدون بروكسي/كاش) قبل أي إرسال. يرجع (السعر الحالي، السعر المشطوب)."""
     link = cand.get("clean_link") or cand.get("link", "")
@@ -3126,6 +3151,8 @@ def _fetch_and_extract_task(
         ext = extract_noon_items(html_txt, custom_blocked, custom_bigrams, hint_cat=hint_cat, kw_tag=kw_tag)
     elif stype == "jumia":
         ext = extract_jumia_items(html_txt, custom_blocked, custom_bigrams, hint_cat=hint_cat, kw_tag=kw_tag)
+    elif stype == "carrefour":
+        ext = extract_carrefour_items(html_txt, custom_blocked, custom_bigrams, hint_cat=hint_cat, kw_tag=kw_tag)
     else:
         ext = extract_general_items(html_txt, st["domain"], custom_blocked, custom_bigrams, hint_cat=hint_cat, kw_tag=kw_tag)
 
@@ -3204,6 +3231,10 @@ def main() -> None:
                 continue
             active_stores.append(st)
         stores = active_stores
+        _carr_kws = _select_evolving_keywords(SINGLE_KEYWORD_POOLS["GROC"], rules.get("keyword_scores", {}) if isinstance(rules.get("keyword_scores"), dict) else {}, 5, safe_int(rules.get("run_counter")))
+        stores.append({"id": "carrefour", "name": "كارفور مصر (Carrefour)", "domain": "https://www.carrefouregypt.com", "type": "carrefour",
+                       "max_deals": MAX_DEALS_OTHER,
+                       "urls": [("https://www.carrefouregypt.com/mafegy/ar/search?keyword=" + urllib.parse.quote(k), "GROC", "carr_groc") for k in _carr_kws]})
         stores.append({"id": "arkdisc", "name": "أرخص فين (اكتشاف)", "domain": "https://arkhasfeen.com", "type": "general",
                        "max_deals": 12, "urls": []})
         all_raw_items: List[dict] = []
@@ -3265,6 +3296,14 @@ def main() -> None:
         items_by_store = defaultdict(list)
         for it in all_raw_items:
             items_by_store[it["sid"]].append(it)
+
+        _groc_idx: Dict[Tuple[float, int], List[Tuple[Set[str], int, str]]] = defaultdict(list)
+        for _g in all_raw_items:
+            if _g.get("category") == "GROC" and _g.get("canonical_seller") in ("amazon", "noon") and _g.get("price", 0) >= 50:
+                _sz, _ct = _grocery_size_sig(_g.get("title", ""))
+                _tk = _grocery_tokens(_g.get("title", ""))
+                if _sz > 0 and len(_tk) >= 2:
+                    _groc_idx[(_sz, _ct)].append((_tk, safe_int(_g["price"]), _g["canonical_seller"]))
 
         pre_candidates: List[dict] = []
         ark_budget = [ARK_MARKET_BUDGET]
@@ -3334,6 +3373,15 @@ def main() -> None:
                             p_m = safe_int(rec_m[0])
                             if it["price"] * 0.45 <= p_m <= it["price"] * 2.25:
                                 comp_prices.append((p_m, c_st))
+
+                if item_cat == "GROC" and my_canon == "carrefour":
+                    _sz, _ct = _grocery_size_sig(it["title"])
+                    _tk = _grocery_tokens(it["title"])
+                    for _tk2, _p2, _c2 in _groc_idx.get((_sz, _ct), []):
+                        _ov = len(_tk & _tk2)
+                        if _ov >= 2 and _ov >= 0.6 * min(len(_tk), len(_tk2)) and it["price"] * 0.45 <= _p2 <= it["price"] * 2.25:
+                            comp_prices.append((_p2, _c2))
+                            diag["reject_reasons"]["carrefour_vs_amz_noon_match"] += 1
 
                 if item_cat == "GROC" and it["price"] >= 50 and my_canon != "carrefour":
                     _cp = carrefour_reference_price(it)
