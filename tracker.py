@@ -2573,12 +2573,63 @@ def _grocery_tokens(text: str) -> Set[str]:
     return {w for w in re.findall(r"[a-z\u0600-\u06ff]{2,}", t) if w not in ("من", "في", "مع", "جم", "كجم", "مل", "لتر", "ml", "gm", "kg", "pack", "جرام")}
 
 
+_G_VARIANT_WORDS = {
+    "اتوماتيك", "اوتوماتيك", "أوتوماتيك", "automatic", "يدوي", "يدوى", "سائل", "liquid", "مسحوق", "بودره", "بودرة", "powder", "جل", "gel",
+    "كبسولات", "capsules", "اقراص", "أقراص", "tablets", "لافندر", "lavender", "ليمون", "lemon", "ورد", "rose", "فانيليا", "vanilla",
+    "شوكولاتة", "شوكولاته", "chocolate", "فراولة", "فراوله", "strawberry", "موز", "banana", "بدون", "خالي", "light", "لايت", "diet", "زيرو", "zero",
+    "اصلي", "original", "كلاسيك", "classic", "ذهبي", "gold", "سادة", "مملح", "salted", "حار", "hot", "مدخن", "تونة", "دجاج", "لحم", "جبنة",
+    "اوسيان", "ocean", "فلاور", "flower", "مسك", "musk", "عطري", "منعم", "softener", "مركز", "concentrated", "للملابس", "للصحون", "صحون",
+    "اطفال", "أطفال", "baby", "نسائي", "رجالي", "حساسة", "sensitive", "ازرق", "أزرق", "اخضر", "أخضر", "احمر", "أحمر", "اصفر", "أصفر",
+    "كريمي", "ناعم", "خشن", "كامل", "منزوع", "قليل", "كبير", "صغير", "ميني", "mini", "maxi", "ماكسي", "جامبو", "jumbo",
+}
+
+
+def _grocery_ident(text: str) -> Tuple[str, float, int, bool]:
+    """(البعد: m وزن / v حجم / '' غير معروف، الحجم، عدد العبوات، هل العدد مذكور صراحة)."""
+    t = text.translate(_TRANS).lower() if text else ""
+    dim, size = "", 0.0
+    for m in _UNIT_RE.finditer(t):
+        v = float(m.group(1))
+        u = m.group(2).lower()
+        d = "v" if u in ("مل", "ml", "لتر", "ltr", "l") else "m"
+        if u in ("كجم", "كيلو", "كغ", "kg", "لتر", "ltr", "l"):
+            v *= 1000
+        if v > 0:
+            dim, size = d, v
+            break
+    cnt, explicit = 1, False
+    mc = re.search(r"(?:[x×*]\s*(\d{1,2})\b)|(?:\b(\d{1,2})\s*[x×*])|(?:(\d{1,2})\s*(?:قطع|قطعه|قطعة|علب|عبوات|عبوة|pcs|pack))", t)
+    if mc:
+        c = safe_int(next(g for g in mc.groups() if g), default=1) or 1
+        cnt, explicit = c, True
+    return dim, size, cnt, explicit
+
+
+def _grocery_same_product(t1: str, t2: str) -> bool:
+    """مطابقة صارمة: نفس بعد الوحدة والحجم والعدد، ولا اختلاف في كلمات النوع/الرائحة، وتشابه أسماء عالٍ. أي شك = لا."""
+    d1, s1, c1, e1 = _grocery_ident(t1)
+    d2, s2, c2, e2 = _grocery_ident(t2)
+    if not d1 or d1 != d2 or s1 <= 0 or s1 != s2 or c1 != c2:
+        return False
+    if e1 != e2 and c1 > 1:
+        return False
+    k1, k2 = _grocery_tokens(t1), _grocery_tokens(t2)
+    if len(k1) < 2 or len(k2) < 2:
+        return False
+    if (k1 & _G_VARIANT_WORDS) != (k2 & _G_VARIANT_WORDS):
+        return False
+    inter = len(k1 & k2)
+    if inter < 2 or inter / len(k1 | k2) < 0.6:
+        return False
+    return True
+
+
 def carrefour_reference_price(it: dict) -> int:
     """أقل سعر في كارفور لنفس المنتج (نفس الحجم وعدد العبوات وكلمات الاسم). 0 إن لم يوجد/لم يُفحص."""
     title = str(it.get("title", ""))
-    size, cnt = _grocery_size_sig(title)
+    _d0, size, cnt, _e0 = _grocery_ident(title)
     toks = _grocery_tokens(title)
-    if size <= 0 or len(toks) < 2:
+    if not _d0 or size <= 0 or len(toks) < 2:
         return 0
     qwords = [w for w in re.findall(r"[a-z\u0600-\u06ff]{2,}", normalize_text(title.translate(_TRANS))) if w in toks][:5]
     key = " ".join(qwords)
@@ -2611,12 +2662,7 @@ def carrefour_reference_price(it: dict) -> int:
             _CARREFOUR_CACHE[key] = res
     best = 0
     for t2, p2 in res:
-        s2, c2 = _grocery_size_sig(t2)
-        if s2 != size or c2 != cnt:
-            continue
-        t2k = _grocery_tokens(t2)
-        ov = len(toks & t2k)
-        if ov >= 2 and ov >= 0.6 * min(len(toks), len(t2k)):
+        if _grocery_same_product(title, t2):
             if best == 0 or p2 < best:
                 best = p2
     return best
@@ -3297,13 +3343,10 @@ def main() -> None:
         for it in all_raw_items:
             items_by_store[it["sid"]].append(it)
 
-        _groc_idx: Dict[Tuple[float, int], List[Tuple[Set[str], int, str]]] = defaultdict(list)
+        _groc_idx: List[Tuple[str, int, str]] = []
         for _g in all_raw_items:
             if _g.get("category") == "GROC" and _g.get("canonical_seller") in ("amazon", "noon") and _g.get("price", 0) >= 50:
-                _sz, _ct = _grocery_size_sig(_g.get("title", ""))
-                _tk = _grocery_tokens(_g.get("title", ""))
-                if _sz > 0 and len(_tk) >= 2:
-                    _groc_idx[(_sz, _ct)].append((_tk, safe_int(_g["price"]), _g["canonical_seller"]))
+                _groc_idx.append((_g.get("title", ""), safe_int(_g["price"]), _g["canonical_seller"]))
 
         pre_candidates: List[dict] = []
         ark_budget = [ARK_MARKET_BUDGET]
@@ -3375,13 +3418,15 @@ def main() -> None:
                                 comp_prices.append((p_m, c_st))
 
                 if item_cat == "GROC" and my_canon == "carrefour":
-                    _sz, _ct = _grocery_size_sig(it["title"])
-                    _tk = _grocery_tokens(it["title"])
-                    for _tk2, _p2, _c2 in _groc_idx.get((_sz, _ct), []):
-                        _ov = len(_tk & _tk2)
-                        if _ov >= 2 and _ov >= 0.6 * min(len(_tk), len(_tk2)) and it["price"] * 0.45 <= _p2 <= it["price"] * 2.25:
+                    _matched = False
+                    for _t2, _p2, _c2 in _groc_idx:
+                        if _grocery_same_product(it["title"], _t2) and it["price"] * 0.45 <= _p2 <= it["price"] * 2.25:
                             comp_prices.append((_p2, _c2))
-                            diag["reject_reasons"]["carrefour_vs_amz_noon_match"] += 1
+                            _matched = True
+                    if not _matched:
+                        diag["reject_reasons"]["carrefour_no_amz_noon_match"] += 1
+                        continue
+                    diag["reject_reasons"]["carrefour_vs_amz_noon_match"] += 1
 
                 if item_cat == "GROC" and it["price"] >= 50 and my_canon != "carrefour":
                     _cp = carrefour_reference_price(it)
