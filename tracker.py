@@ -3370,7 +3370,9 @@ def main() -> None:
                     # موافقة المستخدم (28 نوفمبر): أمازون/نون فقط، وفقط حين تُحجب صفحة المنتج، وبعد إثبات مستقل حقيقي:
                     # أرخص من نفس الموديل في متجر آخر بـ7%+ أو هبوط عن تاريخه الخاص (3+ أيام). السعر من صفحة القائمة (قبل دقائق).
                     _dt = cand.get("deal_type", "")
-                    if _dt.startswith("أرخص من المنافسين") or _dt.startswith("هبوط تاريخي صامت موثق"):
+                    if len(str(cand.get("title", "")).split()) < 3:
+                        diag["reject_reasons"]["listing_fb_title_too_short"] += 1
+                    elif _dt.startswith("أرخص من المنافسين") or _dt.startswith("هبوط تاريخي صامت موثق"):
                         own_p = cand["price"]
                         cand["price_via_listing"] = True
                         diag["reject_reasons"]["listing_price_fallback_used"] += 1
