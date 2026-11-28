@@ -1949,8 +1949,8 @@ def _arkhasfeen_lowest_price(cand: dict) -> Tuple[int, str]:
 ARK_DISC_MAX = 22
 ARK_DISC_DIAG: Counter = Counter()
 CAT_DIAG: Counter = Counter()   # تشخيص لكل فئة: seen / hist_ok / سبب الرفض / sent
-ARK_MARKET_BUDGET = 170
-ARK_MARKET_STORE_CAP = {"amazon": 45, "noon": 45}
+ARK_MARKET_BUDGET = 230
+ARK_MARKET_STORE_CAP = {"amazon": 80, "noon": 70}
 ARK_MARKET_STORE_CAP_DEFAULT = 60
 _ARK_MKT_CACHE: Dict[str, Any] = {}
 
