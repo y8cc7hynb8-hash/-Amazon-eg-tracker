@@ -97,10 +97,12 @@ AR_LANG = "ar-EG,ar;q=0.9,en-US;q=0.8,en;q=0.7"
 # تحديد سعة متوازي أهدأ لجوميا لتقليل حجب 403/429
 _DOMAIN_SEMAPHORES: Dict[str, threading.Semaphore] = {
     "jumia": threading.Semaphore(1),
-    "amazon": threading.Semaphore(3),
+    "amazon": threading.Semaphore(1),
     "noon": threading.Semaphore(3),
 }
 _DEFAULT_SEM = threading.Semaphore(3)
+AMZ_MIN_GAP = 4.0
+_AMZ_LAST = [0.0]
 
 _LIVE_CACHE_LOCK = threading.Lock()
 _LIVE_SEARCH_CACHE: Dict[Tuple[str, str], List[dict]] = {}
@@ -1324,6 +1326,12 @@ def smart_fetch(url: str, store_id: str, is_amazon: bool = False, fast_mode: boo
     """يرجع (الصفحة, هل أتت من بروكسي/كاش خارجي؟). صفحات البروكسي قد تكون مخزنة قديمة."""
     sem = get_domain_semaphore(store_id)
     with sem:
+        if store_id == "amazon":
+            # V46.3: طلب واحد في كل مرة وفاصل ≥ 4 ثوانٍ بين صفحات أمازون (تخفيف الضغط، بطلب المستخدم)
+            _gap = AMZ_MIN_GAP - (time.time() - _AMZ_LAST[0])
+            if _gap > 0:
+                time.sleep(_gap + random.uniform(0, 1.5))
+            _AMZ_LAST[0] = time.time()
         sleep_range = (0.6, 1.3) if store_id == "jumia" else ((0.15, 0.4) if fast_mode else (0.25, 0.55))
         time.sleep(random.uniform(*sleep_range))
         if BOT_BACKOFF.get(store_id, 0) > 0.5:
