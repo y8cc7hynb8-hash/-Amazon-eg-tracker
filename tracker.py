@@ -3353,7 +3353,7 @@ def main() -> None:
 
         _groc_idx: List[Tuple[str, int, str]] = []
         for _g in all_raw_items:
-            if _g.get("category") == "GROC" and _g.get("canonical_seller") in ("amazon", "noon") and _g.get("price", 0) >= 50:
+            if _g.get("category") == "GROC" and _g.get("canonical_seller") not in ("carrefour", "", None) and _g.get("price", 0) >= 50:
                 _groc_idx.append((_g.get("title", ""), safe_int(_g["price"]), _g["canonical_seller"]))
 
         pre_candidates: List[dict] = []
@@ -3431,10 +3431,10 @@ def main() -> None:
                         if _grocery_same_product(it["title"], _t2) and it["price"] * 0.45 <= _p2 <= it["price"] * 2.25:
                             comp_prices.append((_p2, _c2))
                             _matched = True
-                    if not _matched:
-                        diag["reject_reasons"]["carrefour_no_amz_noon_match"] += 1
-                        continue
-                    diag["reject_reasons"]["carrefour_vs_amz_noon_match"] += 1
+                    if _matched:
+                        diag["reject_reasons"]["carrefour_vs_other_store_match"] += 1
+                    else:
+                        diag["reject_reasons"]["carrefour_no_other_store_match"] += 1
 
                 if item_cat == "GROC" and it["price"] >= 50 and my_canon != "carrefour":
                     _cp = carrefour_reference_price(it)
