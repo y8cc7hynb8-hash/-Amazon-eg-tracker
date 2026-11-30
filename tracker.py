@@ -2743,7 +2743,8 @@ def live_verify_candidate(cand: dict) -> Tuple[int, str, str, int, bool]:
         return (0, "", "", 0, False)
 
     my_canon = cand.get("canonical_seller", "")
-    targets = ["noon"] if my_canon == "amazon" else (["amazon"] if my_canon == "noon" else ["amazon", "noon"])
+    # V46.5 (بطلب المستخدم): لا نفتح أمازون كمرجع تحقق لعروض المتاجر الأخرى. عروض أمازون تُقارن بنون فقط؛ وعروض غيرها تُقارن بنون.
+    targets = ["noon"] if my_canon != "noon" else []
 
     cand_cat = cand.get("category", "GEN")
     cand_brand = cand.get("brand", "")
