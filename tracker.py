@@ -1897,8 +1897,10 @@ def _ark_get_json(url: str) -> Optional[dict]:
             _ARK_LAST_CALL[0] = time.time()
             try:
                 resp = requests.get(url, headers=ARK_HDR, timeout=12)
-            except Exception:
+            except Exception as _ae:
+                ARK_DISC_DIAG["net_exc_" + type(_ae).__name__] += 1
                 return None
+            ARK_DISC_DIAG[f"http_{resp.status_code}"] += 1
             if resp.status_code == 429:
                 ra = safe_int(resp.headers.get("Retry-After"), default=0)
                 _ARK_COOLDOWN_UNTIL[0] = time.time() + min(30, max(8, ra) * (attempt + 1))
