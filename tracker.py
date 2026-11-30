@@ -1878,7 +1878,7 @@ _ARKHAS_LOCK = threading.Lock()
 _ARK_NET_LOCK = threading.Lock()
 _ARK_LAST_CALL = [0.0]
 _ARK_COOLDOWN_UNTIL = [0.0]
-ARK_MIN_GAP = 1.4
+ARK_MIN_GAP = 3.0
 ARK_HDR = {"User-Agent": "Mozilla/5.0", "Accept": "application/json"}
 
 
@@ -1964,9 +1964,9 @@ def _arkhasfeen_lowest_price(cand: dict) -> Tuple[int, str]:
 ARK_DISC_MAX = 22
 ARK_DISC_DIAG: Counter = Counter()
 CAT_DIAG: Counter = Counter()   # تشخيص لكل فئة: seen / hist_ok / سبب الرفض / sent
-ARK_MARKET_BUDGET = 230
-ARK_MARKET_STORE_CAP = {"amazon": 80, "noon": 70}
-ARK_MARKET_STORE_CAP_DEFAULT = 60
+ARK_MARKET_BUDGET = 110
+ARK_MARKET_STORE_CAP = {"amazon": 40, "noon": 35}
+ARK_MARKET_STORE_CAP_DEFAULT = 30
 _ARK_MKT_CACHE: Dict[str, Any] = {}
 
 
