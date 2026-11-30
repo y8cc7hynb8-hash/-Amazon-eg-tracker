@@ -1884,6 +1884,8 @@ ARK_HDR = {"User-Agent": "Mozilla/5.0", "Accept": "application/json"}
 
 def _ark_get_json(url: str) -> Optional[dict]:
     """طلب JSON من «أرخص فين» بخنق وإعادة محاولة عند 429. يرجع None عند أي فشل (= غير معروف، وليس «لا يوجد أرخص»)."""
+    if ARK_DISC_DIAG.get("http_403", 0) >= 6 and not ARK_DISC_DIAG.get("http_200", 0):
+        return None   # V46.7: رفض صريح (403) من الموقع: نتوقف بدل الاستمرار في الطلب في هذا المسح
     for attempt in range(3):
         with _ARK_NET_LOCK:
             wait_cd = _ARK_COOLDOWN_UNTIL[0] - time.time()
