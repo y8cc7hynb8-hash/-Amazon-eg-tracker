@@ -1879,15 +1879,17 @@ _ARK_NET_LOCK = threading.Lock()
 _ARK_LAST_CALL = [0.0]
 _ARK_COOLDOWN_UNTIL = [0.0]
 ARK_MIN_GAP = 3.0
+ARK_PAUSE_HOURS = 4
+ARK_PAUSE = {"until": 0.0}   # V46.9: إيقاف مخزَّن بين المسحات (blocked_stores.json['arkhasfeen']) مع فحص خفيف واحد بعد انتهائه
 ARK_HDR = {"User-Agent": "Mozilla/5.0", "Accept": "application/json"}
 
 
 def _ark_get_json(url: str) -> Optional[dict]:
     """طلب JSON من «أرخص فين» بخنق وإعادة محاولة عند 429. يرجع None عند أي فشل (= غير معروف، وليس «لا يوجد أرخص»)."""
-    if ARK_DISC_DIAG.get("http_403", 0) >= 6 and not ARK_DISC_DIAG.get("http_200", 0):
-        return None   # V46.7: رفض صريح (403) من الموقع: نتوقف بدل الاستمرار في الطلب في هذا المسح
     for attempt in range(3):
         with _ARK_NET_LOCK:
+            if ARK_PAUSE["until"] > time.time():
+                return None   # إيقاف مفعّل: لا طلبات حتى موعد الفحص الخفيف
             wait_cd = _ARK_COOLDOWN_UNTIL[0] - time.time()
             if wait_cd > 25:
                 return None
@@ -1903,6 +1905,15 @@ def _ark_get_json(url: str) -> Optional[dict]:
                 ARK_DISC_DIAG["net_exc_" + type(_ae).__name__] += 1
                 return None
             ARK_DISC_DIAG[f"http_{resp.status_code}"] += 1
+            if resp.status_code == 403:
+                _probe = ARK_PAUSE["until"] > 0   # أول طلب بعد انتهاء الإيقاف = الفحص الخفيف
+                if _probe or (ARK_DISC_DIAG.get("http_403", 0) >= 3 and not ARK_DISC_DIAG.get("http_200", 0)):
+                    ARK_PAUSE["until"] = time.time() + ARK_PAUSE_HOURS * 3600
+                    ARK_DISC_DIAG["paused_after_403"] += 1
+                return None
+            if resp.status_code == 200 and ARK_PAUSE["until"] > 0:
+                ARK_PAUSE["until"] = 0.0
+                ARK_DISC_DIAG["probe_ok_resumed"] += 1
             if resp.status_code == 429:
                 ra = safe_int(resp.headers.get("Retry-After"), default=0)
                 _ARK_COOLDOWN_UNTIL[0] = time.time() + min(30, max(8, ra) * (attempt + 1))
@@ -3246,6 +3257,9 @@ def main() -> None:
     market_index = sanitize_market_index(load_json(MARKET_FILE), now)
     blocked_raw = load_json(BLOCKED_FILE)
     blocked_stores: Dict[str, int] = {str(k): safe_int(v) for k, v in blocked_raw.items() if safe_int(v) > 0}
+    ARK_PAUSE["until"] = float(blocked_stores.get("arkhasfeen", 0))
+    if ARK_PAUSE["until"] > 0:
+        ARK_DISC_DIAG["pause_loaded_remaining_min" if ARK_PAUSE["until"] > t0 else "probe_due"] += int(max(0, ARK_PAUSE["until"] - t0) // 60) or 1
 
     git_ok = False
     stores: List[dict] = []
@@ -3813,6 +3827,10 @@ def main() -> None:
         save_json(HISTORY_FILE, history)
         save_json(RULES_FILE, rules)
         save_json(MARKET_FILE, market_index)
+        if ARK_PAUSE["until"] > 0:
+            blocked_stores["arkhasfeen"] = int(ARK_PAUSE["until"])
+        else:
+            blocked_stores.pop("arkhasfeen", None)
         save_json(BLOCKED_FILE, blocked_stores)
         commit_state(state, history, rules, market_index)
 
@@ -3834,6 +3852,10 @@ def main() -> None:
         save_json(HISTORY_FILE, history)
         save_json(RULES_FILE, rules)
         save_json(MARKET_FILE, market_index)
+        if ARK_PAUSE["until"] > 0:
+            blocked_stores["arkhasfeen"] = int(ARK_PAUSE["until"])
+        else:
+            blocked_stores.pop("arkhasfeen", None)
         save_json(BLOCKED_FILE, blocked_stores)
         try:
             _stats = load_json(STATS_FILE)
