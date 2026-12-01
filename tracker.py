@@ -29,6 +29,7 @@ import time
 import traceback
 import urllib.parse
 from collections import Counter, defaultdict
+from datetime import datetime
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 print("⚡ بدء تشغيل محرك الصفقات V42 (معايير صارمة + تحقق مباشر + فحص جوجل + تحسين جوميا)...", flush=True)
@@ -2591,6 +2592,133 @@ def _ark_own_offer_price(it: dict) -> int:
     return 0
 
 
+# ================= «لقطة» (lowqta) — متتبع أسعار مصري مستقل (V48.0) =================
+# يُقرأ قراءة عادية (200 وملف robots.txt يسمح بكل ما نستخدمه). بديل إثبات سعر المتجر نفسه لأمازون/نون
+# عندما تُحجب صفحة المنتج — نفس نمط موافقة المستخدم (27/28 نوفمبر) ونفس شرط الـ2%، عبر موقع يفتح بشكل طبيعي.
+LQ_MIN_GAP = 3.0
+_LQ_LAST = [0.0]
+_LQ_CACHE: Dict[str, Optional[dict]] = {}
+LQ_DIAG: Counter = Counter()
+LQ_PAUSE = {"until": 0.0}
+LQ_PAUSE_HOURS = 4
+_LQ_PREFIX = {"amazon": "amz", "noon": "noon"}
+
+
+def _store_product_id(cand: dict) -> Tuple[str, str]:
+    """(المتجر، معرّف المنتج) من رابط المرشح: ASIN لأمازون، SKU لنون."""
+    link = str(cand.get("link") or cand.get("clean_link") or "")
+    st = cand.get("canonical_seller", "")
+    if st == "amazon":
+        m = re.search(r"/(?:dp|gp/product)/([A-Z0-9]{10})", link)
+        return (("amazon", m.group(1)) if m else ("", ""))
+    if st == "noon":
+        m = re.search(r"noon\.com/[^/]+/[^/]+/([A-Za-z0-9]+)/p", link)
+        return (("noon", m.group(1)) if m else ("", ""))
+    return ("", "")
+
+
+def _lowqta_fetch(store: str, pid: str) -> Optional[dict]:
+    """صفحة منتج «لقطة» لنفس معرّف المتجر: السعر الحالي + حداثة المراجعة (ساعات) + مدة التتبع.
+    None = غير متتبع أو فشل الجلب (= غير معروف، لا يُعامل كسلب)."""
+    pref = _LQ_PREFIX.get(store)
+    if not pref or not pid:
+        return None
+    ckey = f"{pref}:{pid}"
+    if ckey in _LQ_CACHE:
+        return _LQ_CACHE[ckey]
+    out = None
+    with _ARK_NET_LOCK:
+        if LQ_PAUSE["until"] > time.time():
+            LQ_DIAG["paused_skip"] += 1
+            _LQ_CACHE[ckey] = None
+            return None
+        gap = LQ_MIN_GAP - (time.time() - _LQ_LAST[0])
+        if gap > 0:
+            time.sleep(gap)
+        _LQ_LAST[0] = time.time()
+        try:
+            resp = requests.get(f"https://www.lowqta.com/ar/deal/{pref}-{pid}/x", headers=ARK_HDR, timeout=12)
+        except Exception as _le:
+            LQ_DIAG["net_exc_" + type(_le).__name__] += 1
+            _LQ_CACHE[ckey] = None
+            return None
+        LQ_DIAG[f"http_{resp.status_code}"] += 1
+        if resp.status_code == 403:
+            LQ_PAUSE["until"] = time.time() + LQ_PAUSE_HOURS * 3600
+            LQ_DIAG["paused_after_403"] += 1
+        elif resp.status_code == 404:
+            LQ_DIAG["untracked"] += 1
+        elif resp.status_code == 200:
+            try:
+                html_t = resp.text
+                price = 0
+                avail = True
+                for _m in re.finditer(r'<script type="application/ld\+json">(.*?)</script>', html_t, re.S):
+                    try:
+                        _d = json.loads(_m.group(1))
+                    except Exception:
+                        continue
+                    _off = None
+                    if isinstance(_d, dict):
+                        _off = _d.get("offers")
+                        if not isinstance(_off, dict) and isinstance(_d.get("mainEntity"), dict):
+                            _off = _d["mainEntity"].get("offers")
+                    if isinstance(_off, dict) and safe_int(_off.get("price")) > 0:
+                        price = safe_int(_off.get("price"))
+                        avail = "InStock" in str(_off.get("availability", ""))
+                        break
+                fresh_h = -1.0
+                tracked_d = 0
+                _now_utc = time.time()
+                for _tm in re.finditer(r'<time([^>]*)>(.*?)</time>', html_t, re.S):
+                    _attrs, _inner = _tm.group(1), _tm.group(2)
+                    _dm = re.search(r'dateTime="([^"]+)"', _attrs)
+                    if not _dm:
+                        continue
+                    _ttm = re.search(r'title="([^"]*)"', _attrs)
+                    _ttl = _ttm.group(1) if _ttm else ""
+                    try:
+                        _ts = datetime.fromisoformat(_dm.group(1).replace("Z", "+00:00").replace(" ", "T", 1)).timestamp()
+                    except Exception:
+                        continue
+                    _age_h = (_now_utc - _ts) / 3600.0
+                    if "آخر مراجعة" in _inner:
+                        fresh_h = _age_h
+                    elif "بدأنا نتابعه" in _ttl and tracked_d == 0:
+                        tracked_d = int(_age_h // 24)
+                if fresh_h < 0:
+                    _plain = re.sub(r"<!-- -->", "", html_t)
+                    _fm = re.search(r"آخر مراجعة\s*قبل (\d+)\s*(دقيقة|دقائق|ساعة|ساعات|يوم|أيام|ايام)", _plain)
+                    if _fm:
+                        _n = safe_int(_fm.group(1))
+                        _u = _fm.group(2)
+                        fresh_h = _n / 60.0 if "دق" in _u else (_n if "ساع" in _u else _n * 24.0)
+                if price >= MIN_PRODUCT_PRICE_GLOBAL:
+                    out = {"price": price, "in_stock": avail, "fresh_h": fresh_h, "tracked_d": tracked_d}
+            except Exception:
+                out = None
+    _LQ_CACHE[ckey] = out
+    return out
+
+
+def _lowqta_own_price(cand: dict) -> int:
+    """سعر المتجر نفسه من «لقطة» لنفس المنتج (بمعرّفه الدقيق)، بمراجعة حديثة (≤48 ساعة) ومتوفر. 0 إن لم يوجد/قديم/فشل."""
+    store, pid = _store_product_id(cand)
+    if not pid:
+        return 0
+    d = _lowqta_fetch(store, pid)
+    if not d:
+        return 0
+    if d["fresh_h"] < 0 or d["fresh_h"] > 48:
+        LQ_DIAG["stale"] += 1
+        return 0
+    if not d["in_stock"]:
+        LQ_DIAG["out_of_stock"] += 1
+        return 0
+    LQ_DIAG["used"] += 1
+    return int(d["price"])
+
+
 def sid_is_walled_fallback(cand: dict) -> bool:
     """موافقة المستخدم (27 نوفمبر): لأمازون/نون فقط، سعر «أرخص فين» للمتجر نفسه (<=2% من السعر المعروض، متوفر، موديل دقيق) كفحص أخير حين تُحجب صفحة المنتج."""
     return (cand.get("canonical_seller") in ("amazon", "noon") or cand.get("page_sid") in ("amazon", "noon")) \
@@ -3605,15 +3733,20 @@ def main() -> None:
                     if not (cand.get("canonical_seller") in ("amazon", "noon") and cand.get("exact_model")):
                         diag["reject_reasons"]["fb_n/a_not_amazon_noon_exact"] += 1
                     else:
-                        _mine = safe_int((cand.get("ark_disc") or {}).get("mine")) or _ark_own_offer_price(cand)
+                        _mine_ark = safe_int((cand.get("ark_disc") or {}).get("mine")) or _ark_own_offer_price(cand)
+                        _mine = _mine_ark or _lowqta_own_price(cand)   # V48.0: بديل «لقطة» عند غياب أرخص فين
                         if _mine <= 0:
                             diag["reject_reasons"]["fb_n/a_no_store_offer_on_ark"] += 1
                         elif abs(_mine - cand["price"]) > cand["price"] * 0.02:
                             diag["reject_reasons"]["fb_n/a_price_gap_over_2pct"] += 1
                         else:
                             own_p = _mine
-                            cand["price_via_ark_only"] = True
-                            diag["reject_reasons"]["ark_price_fallback_used"] += 1
+                            if _mine_ark:
+                                cand["price_via_ark_only"] = True
+                                diag["reject_reasons"]["ark_price_fallback_used"] += 1
+                            else:
+                                cand["price_via_lowqta"] = True
+                                diag["reject_reasons"]["lowqta_price_fallback_used"] += 1
                 if own_p <= 0 and cand.get("canonical_seller") in ("amazon", "noon") and not cand.get("ark_disc"):
                     # موافقة المستخدم (28 نوفمبر): أمازون/نون فقط، وفقط حين تُحجب صفحة المنتج، وبعد إثبات مستقل حقيقي:
                     # أرخص من نفس الموديل في متجر آخر بـ7%+ أو هبوط عن تاريخه الخاص (3+ أيام). السعر من صفحة القائمة (قبل دقائق).
@@ -3637,7 +3770,7 @@ def main() -> None:
 
                 # فحص سعر جوجل: لو وُجد سعر أرخص في جوجل -> رفض فوري
                 # للإلكترونيات ذات الموديل الدقيق: أي سعر أرخص فعلياً (>0.3%) يُسقط الصفقة — معيار المستخدم: الأرخص موثقاً فقط
-                g_thr = 0.997 if ((cand.get("exact_model") and cand.get("category", "") in STRICT_MATCH_CATS) or cand.get("price_via_listing") or cand.get("price_via_ark_only")) else 0.96
+                g_thr = 0.997 if ((cand.get("exact_model") and cand.get("category", "") in STRICT_MATCH_CATS) or cand.get("price_via_listing") or cand.get("price_via_ark_only") or cand.get("price_via_lowqta")) else 0.96
                 if google_p > 0 and google_p <= cand["price"] * g_thr:
                     google_caught_this_run += 1
                     diag["reject_reasons"]["cheaper_on_google"] += 1
@@ -3809,7 +3942,8 @@ def main() -> None:
                 and not it.get("lowest_other") and dtype != "أرخص من المنافسين (تحقق مباشر)"
             )
             nocomp_line = "⚠️ <i>لم نعثر على نفس الموديل في المتاجر المنافسة للمقارنة المباشرة</i>\n" if no_comp else ""
-            page_line = "⚠️ <i>السعر مؤكد عبر أرخص فين وليس من صفحة المتجر نفسها (الصفحة محجوبة)</i>\n" if it.get("price_via_ark_only") else ""
+            page_line = ("⚠️ <i>السعر مؤكد عبر أرخص فين وليس من صفحة المتجر نفسها (الصفحة محجوبة)</i>\n" if it.get("price_via_ark_only")
+                         else ("⚠️ <i>السعر مؤكد عبر متتبع «لقطة» وليس من صفحة المتجر نفسها (الصفحة محجوبة)</i>\n" if it.get("price_via_lowqta") else ""))
             if it.get("price_via_listing"):
                 page_line = "⚠️ <i>السعر من صفحة قائمة المتجر قبل دقائق؛ صفحة المنتج لم تُفتح (محجوبة)</i>\n"
             safe_link = add_partner_tag(sanitize_url(it["link"]), sid)
@@ -3904,6 +4038,7 @@ def main() -> None:
                                   "fetch_fail": dict(FETCH_FAIL.get(sid_, {})),
                                   "backoff_s": round(BOT_BACKOFF.get(sid_, 0), 1)} for sid_, d_ in store_diag.items()},
                 "ark_discovery": dict(ARK_DISC_DIAG),
+                "lowqta": dict(LQ_DIAG),
                 "by_cat": dict(CAT_DIAG),
             })
             save_json(STATS_FILE, {"runs": _runs[-300:]})
