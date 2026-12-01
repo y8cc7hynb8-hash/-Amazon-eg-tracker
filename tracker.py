@@ -385,7 +385,8 @@ def sanitize_rules(raw_rules: Any) -> dict:
             "google_cheaper_caught": safe_int(stats_raw.get("google_cheaper_caught")),
             "arkhas_cheaper_caught": safe_int(stats_raw.get("arkhas_cheaper_caught")),   # V47.1: حفظ العداد عبر الجولات (من مراجعة اقتراح Gemini)
             "last_decay_ts": safe_int(stats_raw.get("last_decay_ts"))
-        }
+        },
+        "fetch_backoff": {str(k): min(BACKOFF_MAX, max(0.0, safe_float(v))) for k, v in (raw_rules.get("fetch_backoff") or {}).items() if safe_float(v) > 0}   # V48.1
     }
 
 
@@ -2592,7 +2593,7 @@ def _ark_own_offer_price(it: dict) -> int:
     return 0
 
 
-# ================= «لقطة» (lowqta) — متتبع أسعار مصري مستقل (V48.0) =================
+# ================= «لقطة» (lowqta) — متتبع أسعار مصري مستقل (V48.1) =================
 # يُقرأ قراءة عادية (200 وملف robots.txt يسمح بكل ما نستخدمه). بديل إثبات سعر المتجر نفسه لأمازون/نون
 # عندما تُحجب صفحة المنتج — نفس نمط موافقة المستخدم (27/28 نوفمبر) ونفس شرط الـ2%، عبر موقع يفتح بشكل طبيعي.
 LQ_MIN_GAP = 3.0
@@ -3418,6 +3419,7 @@ def main() -> None:
     state = sanitize_state(load_json(STATE_FILE))
     history = sanitize_history(load_json(HISTORY_FILE), now)
     rules = sanitize_rules(load_json(RULES_FILE))
+    BOT_BACKOFF.update({str(k): safe_float(v) for k, v in (rules.get("fetch_backoff") or {}).items() if safe_float(v) > 0})   # V48.1: تراجع الجلب يستمر بين الجولات
     market_index = sanitize_market_index(load_json(MARKET_FILE), now)
     blocked_raw = load_json(BLOCKED_FILE)
     blocked_stores: Dict[str, int] = {str(k): safe_int(v) for k, v in blocked_raw.items() if safe_int(v) > 0}
@@ -3734,7 +3736,7 @@ def main() -> None:
                         diag["reject_reasons"]["fb_n/a_not_amazon_noon_exact"] += 1
                     else:
                         _mine_ark = safe_int((cand.get("ark_disc") or {}).get("mine")) or _ark_own_offer_price(cand)
-                        _mine = _mine_ark or _lowqta_own_price(cand)   # V48.0: بديل «لقطة» عند غياب أرخص فين
+                        _mine = _mine_ark or _lowqta_own_price(cand)   # V48.1: بديل «لقطة» عند غياب أرخص فين
                         if _mine <= 0:
                             diag["reject_reasons"]["fb_n/a_no_store_offer_on_ark"] += 1
                         elif abs(_mine - cand["price"]) > cand["price"] * 0.02:
@@ -3995,6 +3997,7 @@ def main() -> None:
         # حفظ وسيط فور انتهاء الإرسال حتى لا تضيع حالة التكرار لو قُتلت الجولة لاحقاً
         save_json(STATE_FILE, state)
         save_json(HISTORY_FILE, history)
+        rules["fetch_backoff"] = {k: round(v, 2) for k, v in BOT_BACKOFF.items() if v > 0.5}   # V48.1
         save_json(RULES_FILE, rules)
         save_json(MARKET_FILE, market_index)
         if ARK_PAUSE["until"] > 0:
@@ -4020,6 +4023,7 @@ def main() -> None:
 
         save_json(STATE_FILE, state)
         save_json(HISTORY_FILE, history)
+        rules["fetch_backoff"] = {k: round(v, 2) for k, v in BOT_BACKOFF.items() if v > 0.5}   # V48.1
         save_json(RULES_FILE, rules)
         save_json(MARKET_FILE, market_index)
         if ARK_PAUSE["until"] > 0:
