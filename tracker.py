@@ -1889,6 +1889,7 @@ def _ark_get_json(url: str) -> Optional[dict]:
     for attempt in range(3):
         with _ARK_NET_LOCK:
             if ARK_PAUSE["until"] > time.time():
+                ARK_DISC_DIAG["paused_skip"] += 1   # V46.10: تخطّي أثناء الإيقاف يُحسب منفصلاً، لا كفشل
                 return None   # إيقاف مفعّل: لا طلبات حتى موعد الفحص الخفيف
             wait_cd = _ARK_COOLDOWN_UNTIL[0] - time.time()
             if wait_cd > 25:
@@ -2121,6 +2122,9 @@ def discover_arkhasfeen_search(run_counter: int, known_links: Set[str], custom_b
     """اكتشاف متنوع: نبحث في «أرخص فين» (55 متجراً) عن مجموعة استعلامات تتبدل كل جولة؛ أي منتج حكمه great/good ومتجره الأرخص
     بفارق >=7% عن أقرب متجر آخر يصبح مرشحاً، ثم يمر بإعادة فحص صفحة المتجر الحية والفحوص الصارمة نفسها قبل أي إرسال."""
     out: List[dict] = []
+    if ARK_PAUSE["until"] > time.time():
+        ARK_DISC_DIAG["paused_skip"] += 1   # V46.10: لا عدّادات فشل مضلِّلة أثناء الإيقاف
+        return out
     n = len(ARK_SEARCH_PAIRS)
     start = (run_counter * ARK_SEARCH_PER_SCAN) % n
     queries = [ARK_SEARCH_PAIRS[(start + i) % n] for i in range(ARK_SEARCH_PER_SCAN)]
@@ -2201,6 +2205,9 @@ def discover_arkhasfeen_items(custom_blocked: Set[str], custom_bigrams: Set[str]
     """اكتشاف مرشحين من قوائم «أرخص فين» (deals + gaps). هؤلاء مرشحون فقط: لا يُرسل أي شيء قبل
     إعادة فحص صفحة المتجر الحية + تأكيد أرخص سعر مقابل بقية المتاجر لنفس الموديل بنفس المطابقة الصارمة."""
     out: List[dict] = []
+    if ARK_PAUSE["until"] > time.time():
+        ARK_DISC_DIAG["paused_skip"] += 1   # V46.10
+        return out
     data = _ark_get_json("https://arkhasfeen.com/api/deals")
     ARK_DISC_DIAG["deals_fetch_ok" if data else "deals_fetch_failed"] += 1
     if not data:
