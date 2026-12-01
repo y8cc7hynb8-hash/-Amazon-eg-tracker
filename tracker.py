@@ -2593,7 +2593,7 @@ def _ark_own_offer_price(it: dict) -> int:
     return 0
 
 
-# ================= «لقطة» (lowqta) — متتبع أسعار مصري مستقل (V48.1) =================
+# ================= «لقطة» (lowqta) — متتبع أسعار مصري مستقل (V48.2) =================
 # يُقرأ قراءة عادية (200 وملف robots.txt يسمح بكل ما نستخدمه). بديل إثبات سعر المتجر نفسه لأمازون/نون
 # عندما تُحجب صفحة المنتج — نفس نمط موافقة المستخدم (27/28 نوفمبر) ونفس شرط الـ2%، عبر موقع يفتح بشكل طبيعي.
 LQ_MIN_GAP = 3.0
@@ -2616,6 +2616,79 @@ def _store_product_id(cand: dict) -> Tuple[str, str]:
         m = re.search(r"noon\.com/[^/]+/[^/]+/([A-Za-z0-9]+)/p", link)
         return (("noon", m.group(1)) if m else ("", ""))
     return ("", "")
+
+
+def _lq_parse(html_t: str, store: str, pid: str) -> Optional[dict]:
+    """يفك صفحة «لقطة» ويقبل السعر فقط بعد تأكيد أن الصفحة لنفس المتجر ونفس معرّف المنتج (V48.2).
+    الهوية من JSON-LD: sku يساوي store:pid ورابط العرض يشير لنطاق المتجر ويحوي نفس المعرّف. بغير ذلك = لا إثبات."""
+    pref = _LQ_PREFIX.get(store, "")
+    want_sku = f"{pref}:{pid}".lower()
+    price = 0
+    avail = True
+    ident_ok = False
+    for _m in re.finditer(r'<script type="application/ld\+json">(.*?)</script>', html_t, re.S):
+        try:
+            _d = json.loads(_m.group(1))
+        except Exception:
+            continue
+        for _it in (_d if isinstance(_d, list) else [_d]):
+            if not isinstance(_it, dict):
+                continue
+            _me = _it.get("mainEntity")
+            _prod = _it if _it.get("@type") == "Product" else (_me if isinstance(_me, dict) and _me.get("@type") == "Product" else None)
+            if not _prod:
+                continue
+            _sku = str(_prod.get("sku") or _prod.get("productID") or "").lower()
+            _off = _prod.get("offers")
+            if isinstance(_off, list):
+                _off = _off[0] if _off else None
+            if not isinstance(_off, dict):
+                continue
+            _ourl = str(_off.get("url") or "").lower()
+            _dom_ok = ("amazon." in _ourl) if store == "amazon" else ("noon.com" in _ourl)
+            if _sku == want_sku and _dom_ok and pid.lower() in _ourl:
+                ident_ok = True
+                if safe_int(_off.get("price")) > 0:
+                    price = safe_int(_off.get("price"))
+                    avail = "InStock" in str(_off.get("availability", ""))
+                break
+        if ident_ok:
+            break
+    if not ident_ok:
+        LQ_DIAG["ident_fail"] += 1
+        return None
+    if price <= 0:
+        LQ_DIAG["no_price"] += 1
+        return None
+    fresh_h = -1.0
+    tracked_d = 0
+    _now_utc = time.time()
+    for _tm in re.finditer(r'<time([^>]*)>(.*?)</time>', html_t, re.S):
+        _attrs, _inner = _tm.group(1), _tm.group(2)
+        _dm = re.search(r'dateTime="([^"]+)"', _attrs)
+        if not _dm:
+            continue
+        _ttm = re.search(r'title="([^"]*)"', _attrs)
+        _ttl = _ttm.group(1) if _ttm else ""
+        try:
+            _ts = datetime.fromisoformat(_dm.group(1).replace("Z", "+00:00").replace(" ", "T", 1)).timestamp()
+        except Exception:
+            continue
+        _age_h = (_now_utc - _ts) / 3600.0
+        if "آخر مراجعة" in _inner:
+            fresh_h = _age_h
+        elif "بدأنا نتابعه" in _ttl and tracked_d == 0:
+            tracked_d = int(_age_h // 24)
+    if fresh_h < 0:
+        _plain = re.sub(r"<!-- -->", "", html_t)
+        _fm = re.search(r"آخر مراجعة\s*قبل (\d+)\s*(دقيقة|دقائق|ساعة|ساعات|يوم|أيام|ايام)", _plain)
+        if _fm:
+            _n = safe_int(_fm.group(1))
+            _u = _fm.group(2)
+            fresh_h = _n / 60.0 if "دق" in _u else (_n if "ساع" in _u else _n * 24.0)
+    if price >= MIN_PRODUCT_PRICE_GLOBAL:
+        return {"price": price, "in_stock": avail, "fresh_h": fresh_h, "tracked_d": tracked_d}
+    return None
 
 
 def _lowqta_fetch(store: str, pid: str) -> Optional[dict]:
@@ -2651,51 +2724,7 @@ def _lowqta_fetch(store: str, pid: str) -> Optional[dict]:
             LQ_DIAG["untracked"] += 1
         elif resp.status_code == 200:
             try:
-                html_t = resp.text
-                price = 0
-                avail = True
-                for _m in re.finditer(r'<script type="application/ld\+json">(.*?)</script>', html_t, re.S):
-                    try:
-                        _d = json.loads(_m.group(1))
-                    except Exception:
-                        continue
-                    _off = None
-                    if isinstance(_d, dict):
-                        _off = _d.get("offers")
-                        if not isinstance(_off, dict) and isinstance(_d.get("mainEntity"), dict):
-                            _off = _d["mainEntity"].get("offers")
-                    if isinstance(_off, dict) and safe_int(_off.get("price")) > 0:
-                        price = safe_int(_off.get("price"))
-                        avail = "InStock" in str(_off.get("availability", ""))
-                        break
-                fresh_h = -1.0
-                tracked_d = 0
-                _now_utc = time.time()
-                for _tm in re.finditer(r'<time([^>]*)>(.*?)</time>', html_t, re.S):
-                    _attrs, _inner = _tm.group(1), _tm.group(2)
-                    _dm = re.search(r'dateTime="([^"]+)"', _attrs)
-                    if not _dm:
-                        continue
-                    _ttm = re.search(r'title="([^"]*)"', _attrs)
-                    _ttl = _ttm.group(1) if _ttm else ""
-                    try:
-                        _ts = datetime.fromisoformat(_dm.group(1).replace("Z", "+00:00").replace(" ", "T", 1)).timestamp()
-                    except Exception:
-                        continue
-                    _age_h = (_now_utc - _ts) / 3600.0
-                    if "آخر مراجعة" in _inner:
-                        fresh_h = _age_h
-                    elif "بدأنا نتابعه" in _ttl and tracked_d == 0:
-                        tracked_d = int(_age_h // 24)
-                if fresh_h < 0:
-                    _plain = re.sub(r"<!-- -->", "", html_t)
-                    _fm = re.search(r"آخر مراجعة\s*قبل (\d+)\s*(دقيقة|دقائق|ساعة|ساعات|يوم|أيام|ايام)", _plain)
-                    if _fm:
-                        _n = safe_int(_fm.group(1))
-                        _u = _fm.group(2)
-                        fresh_h = _n / 60.0 if "دق" in _u else (_n if "ساع" in _u else _n * 24.0)
-                if price >= MIN_PRODUCT_PRICE_GLOBAL:
-                    out = {"price": price, "in_stock": avail, "fresh_h": fresh_h, "tracked_d": tracked_d}
+                out = _lq_parse(resp.text, store, pid)
             except Exception:
                 out = None
     _LQ_CACHE[ckey] = out
@@ -2717,6 +2746,9 @@ def _lowqta_own_price(cand: dict) -> int:
         LQ_DIAG["out_of_stock"] += 1
         return 0
     LQ_DIAG["used"] += 1
+    _fh = float(d["fresh_h"])
+    cand["lq_fresh_h"] = round(_fh, 1)   # V48.2: عمر المراجعة يظهر في التنبيه
+    LQ_DIAG["age_lt6h" if _fh < 6 else ("age_6_24h" if _fh < 24 else "age_24_48h")] += 1   # V48.2: توزيع أعمار المراجعات في الإحصائيات
     return int(d["price"])
 
 
@@ -3944,8 +3976,11 @@ def main() -> None:
                 and not it.get("lowest_other") and dtype != "أرخص من المنافسين (تحقق مباشر)"
             )
             nocomp_line = "⚠️ <i>لم نعثر على نفس الموديل في المتاجر المنافسة للمقارنة المباشرة</i>\n" if no_comp else ""
+            _lqh = it.get("lq_fresh_h")
+            _lq_age = (f"منذ {max(1, int(_lqh * 60))} دقيقة" if isinstance(_lqh, (int, float)) and 0 <= _lqh < 1
+                       else (f"منذ {int(round(_lqh))} ساعة" if isinstance(_lqh, (int, float)) and _lqh >= 0 else "حديثًا"))
             page_line = ("⚠️ <i>السعر مؤكد عبر أرخص فين وليس من صفحة المتجر نفسها (الصفحة محجوبة)</i>\n" if it.get("price_via_ark_only")
-                         else ("⚠️ <i>السعر مؤكد عبر متتبع «لقطة» وليس من صفحة المتجر نفسها (الصفحة محجوبة)</i>\n" if it.get("price_via_lowqta") else ""))
+                         else (f"⚠️ <i>السعر مؤكد عبر متتبع «لقطة» (مراجعة {_lq_age}) وليس من صفحة المتجر نفسها (الصفحة محجوبة)</i>\n" if it.get("price_via_lowqta") else ""))
             if it.get("price_via_listing"):
                 page_line = "⚠️ <i>السعر من صفحة قائمة المتجر قبل دقائق؛ صفحة المنتج لم تُفتح (محجوبة)</i>\n"
             safe_link = add_partner_tag(sanitize_url(it["link"]), sid)
