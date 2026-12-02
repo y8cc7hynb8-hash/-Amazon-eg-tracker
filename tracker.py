@@ -2597,6 +2597,7 @@ def _ark_own_offer_price(it: dict) -> int:
 # يُقرأ قراءة عادية (200 وملف robots.txt يسمح بكل ما نستخدمه). بديل إثبات سعر المتجر نفسه لأمازون/نون
 # عندما تُحجب صفحة المنتج — نفس نمط موافقة المستخدم (27/28 نوفمبر) ونفس شرط الـ2%، عبر موقع يفتح بشكل طبيعي.
 LQ_MIN_GAP = 3.0
+LQ_MAX_FRESH_H = 47.0   # اختيار المستخدم (2 ديسمبر 7:36ص): حد حداثة مراجعة «لقطة» 47 ساعة
 _LQ_LAST = [0.0]
 _LQ_CACHE: Dict[str, Optional[dict]] = {}
 LQ_DIAG: Counter = Counter()
@@ -2737,14 +2738,14 @@ def _lowqta_fetch(store: str, pid: str) -> Optional[dict]:
 
 
 def _lowqta_own_price(cand: dict) -> int:
-    """سعر المتجر نفسه من «لقطة» لنفس المنتج (بمعرّفه الدقيق)، بمراجعة حديثة (≤48 ساعة) ومتوفر. 0 إن لم يوجد/قديم/فشل."""
+    """سعر المتجر نفسه من «لقطة» لنفس المنتج (بمعرّفه الدقيق)، بمراجعة حديثة (≤47 ساعة — اختيار المستخدم) ومتوفر. 0 إن لم يوجد/قديم/فشل."""
     store, pid = _store_product_id(cand)
     if not pid:
         return 0
     d = _lowqta_fetch(store, pid)
     if not d:
         return 0
-    if d["fresh_h"] < 0 or d["fresh_h"] > 48:
+    if d["fresh_h"] < 0 or d["fresh_h"] > LQ_MAX_FRESH_H:
         LQ_DIAG["stale"] += 1
         return 0
     if not d["in_stock"]:
