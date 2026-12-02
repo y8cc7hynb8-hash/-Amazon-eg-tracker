@@ -269,6 +269,13 @@ def sanitize_state(raw_state: Any) -> dict:
                 "auto_rewarded": bool(v.get("auto_rewarded", False)),
                 "rated_by": [str(u) for u in (v.get("rated_by") or []) if isinstance(u, (str, int))]
             }
+            # V48.8: حقول المراجعة (V48.4) كانت تُمسح عند كل تحميل للحالة — تُحفظ الآن
+            if v.get("alert"):
+                clean[k]["alert"] = str(v.get("alert"))[:1800]
+            if v.get("via") in ("own_page", "listing", "ark", "lowqta"):
+                clean[k]["via"] = v.get("via")
+            if isinstance(v.get("src_age_h"), (int, float)):
+                clean[k]["src_age_h"] = float(v["src_age_h"])
     return clean
 
 
