@@ -2746,6 +2746,10 @@ def _lowqta_own_price(cand: dict) -> int:
     store, pid = _store_product_id(cand)
     if not pid:
         return 0
+    if store == "noon" and pid.lower().startswith("z"):
+        # V48.7: «لقطة» يتابع نون بأرقام N فقط؛ معرّفات z الجديدة تُرجع 404 دائمًا (تحقق 2 ديسمبر) — لا طلب بلا فائدة
+        LQ_DIAG["noon_zid_skip"] += 1
+        return 0
     d = _lowqta_fetch(store, pid)
     if not d:
         return 0
