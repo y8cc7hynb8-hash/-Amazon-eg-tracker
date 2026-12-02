@@ -2593,7 +2593,7 @@ def _ark_own_offer_price(it: dict) -> int:
     return 0
 
 
-# ================= «لقطة» (lowqta) — متتبع أسعار مصري مستقل (V48.2) =================
+# ================= «لقطة» (lowqta) — متتبع أسعار مصري مستقل (V48.3) =================
 # يُقرأ قراءة عادية (200 وملف robots.txt يسمح بكل ما نستخدمه). بديل إثبات سعر المتجر نفسه لأمازون/نون
 # عندما تُحجب صفحة المنتج — نفس نمط موافقة المستخدم (27/28 نوفمبر) ونفس شرط الـ2%، عبر موقع يفتح بشكل طبيعي.
 LQ_MIN_GAP = 3.0
@@ -2717,6 +2717,11 @@ def _lowqta_fetch(store: str, pid: str) -> Optional[dict]:
             _LQ_CACHE[ckey] = None
             return None
         LQ_DIAG[f"http_{resp.status_code}"] += 1
+        if resp.status_code == 200 and f"/deal/{pref}-{pid.lower()}/" not in str(resp.url).lower():
+            # تحويل لصفحة أخرى (غالبًا الرئيسية) = المنتج غير متتبع — لا يُفك ولا يُحسب نجاحًا (V48.3)
+            LQ_DIAG["redir_not_deal"] += 1
+            _LQ_CACHE[ckey] = None
+            return None
         if resp.status_code == 403:
             LQ_PAUSE["until"] = time.time() + LQ_PAUSE_HOURS * 3600
             LQ_DIAG["paused_after_403"] += 1
