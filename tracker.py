@@ -2655,12 +2655,6 @@ def _lq_parse(html_t: str, store: str, pid: str) -> Optional[dict]:
                 break
         if ident_ok:
             break
-    if not ident_ok:
-        LQ_DIAG["ident_fail"] += 1
-        return None
-    if price <= 0:
-        LQ_DIAG["no_price"] += 1
-        return None
     fresh_h = -1.0
     tracked_d = 0
     _now_utc = time.time()
@@ -2682,11 +2676,21 @@ def _lq_parse(html_t: str, store: str, pid: str) -> Optional[dict]:
             tracked_d = int(_age_h // 24)
     if fresh_h < 0:
         _plain = re.sub(r"<!-- -->", "", html_t)
-        _fm = re.search(r"آخر مراجعة\s*قبل (\d+)\s*(دقيقة|دقائق|ساعة|ساعات|يوم|أيام|ايام)", _plain)
+        _fm = re.search(r"آخر مراجعة\s*قبل (\d+)\s*(دقيقة|دقائق|ساعة|ساعات|يوم|أيام|ايام|يومًا|يوماً)", _plain)
         if _fm:
             _n = safe_int(_fm.group(1))
             _u = _fm.group(2)
             fresh_h = _n / 60.0 if "دق" in _u else (_n if "ساع" in _u else _n * 24.0)
+    if not ident_ok:
+        # V48.6: الصفحات القديمة لا تحمل JSON-LD للمنتج أصلًا — تُحسب «قديمة» لا «فشل هوية»
+        if fresh_h > LQ_MAX_FRESH_H:
+            LQ_DIAG["stale"] += 1
+        else:
+            LQ_DIAG["ident_fail"] += 1
+        return None
+    if price <= 0:
+        LQ_DIAG["no_price"] += 1
+        return None
     if price >= MIN_PRODUCT_PRICE_GLOBAL:
         return {"price": price, "in_stock": avail, "fresh_h": fresh_h, "tracked_d": tracked_d}
     return None
