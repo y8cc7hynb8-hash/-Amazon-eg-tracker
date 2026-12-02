@@ -4020,7 +4020,10 @@ def main() -> None:
                     "link": it["clean_link"],
                     "message_id": msg_id,
                     "auto_rewarded": False,
-                    "rated_by": []
+                    "rated_by": [],
+                    "alert": msg,   # V48.4: نص التنبيه كما أُرسل — قابل للمراجعة من المستودع
+                    "via": ("lowqta" if it.get("price_via_lowqta") else ("ark" if it.get("price_via_ark_only") else ("listing" if it.get("price_via_listing") else "own_page"))),   # V48.4
+                    **({"src_age_h": it["lq_fresh_h"]} if it.get("lq_fresh_h") is not None else {})   # V48.4
                 }
                 if vk:
                     sent_variant_in_run.add(vk)
