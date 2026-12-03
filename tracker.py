@@ -119,6 +119,35 @@ def log(msg: str) -> None:
     print(msg, flush=True)
 
 
+_AR_CH = "\u0600-\u06FF"
+_GROC_SHORT_RE_CACHE: Dict[str, Any] = {}
+
+
+def _has_grocery_word(t: str) -> bool:
+    """V48.9: الكلمات القصيرة (<=4 حروف) تُطابق ككلمة كاملة (مع بادئات عربية شائعة) — لا كجزء من كلمة أخرى.
+    كان «سكر» يطابق داخل «عسكري» فيُصنَّف واقي عدسة كاميرا كبقالة."""
+    for g in _GROCERY_WORDS:
+        if len(g) > 4:
+            if g in t:
+                return True
+            continue
+        if not re.search(r"[\u0600-\u06FF]", g):
+            rx = _GROC_SHORT_RE_CACHE.get(g)
+            if rx is None:
+                rx = re.compile(r"(?<![a-z0-9])" + re.escape(g) + r"s?(?![a-z0-9])")
+                _GROC_SHORT_RE_CACHE[g] = rx
+            if rx.search(t):
+                return True
+            continue
+        rx = _GROC_SHORT_RE_CACHE.get(g)
+        if rx is None:
+            rx = re.compile(r"(?<![" + _AR_CH + r"])(?:وال|بال|لل|ال|و|ب|ل)?" + re.escape(g) + r"(?![" + _AR_CH + r"])")
+            _GROC_SHORT_RE_CACHE[g] = rx
+        if rx.search(t):
+            return True
+    return False
+
+
 def get_domain_semaphore(store_id: str) -> threading.Semaphore:
     return _DOMAIN_SEMAPHORES.get(store_id, _DEFAULT_SEM)
 
@@ -1116,7 +1145,7 @@ def analyze_product_identity(title: str, hint_cat: str = "") -> Dict[str, Any]:
         cat = "WATCH"
     elif any(tl in t for tl in _TOOLS_WORDS) or brand in ("bosch", "makita", "dewalt", "stanley", "total", "ingco", "crown") or hint_cat == "TOOLS":
         cat = "TOOLS"
-    elif any(g in t for g in _GROCERY_WORDS) or brand in ("nescafe", "lipton", "ariel", "persil", "tide", "downy", "fairy", "crystal", "juhayna", "almarai", "eldoha", "afia") or hint_cat == "GROC":
+    elif _has_grocery_word(t) or brand in ("nescafe", "lipton", "ariel", "persil", "tide", "downy", "fairy", "crystal", "juhayna", "almarai", "eldoha", "afia") or hint_cat == "GROC":
         cat = "GROC"
     elif any(f in t for f in _FASHION_WORDS) or brand in ("adidas", "nike", "puma", "skechers", "defacto", "lcwaikiki", "tommy") or hint_cat == "FASH":
         cat = "FASH"
