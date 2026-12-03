@@ -148,6 +148,22 @@ def _has_grocery_word(t: str) -> bool:
     return False
 
 
+SITE_IMG: Dict[str, str] = {}          # V49.0: صور المنتجات لموقع العروض (رابط المنتج -> رابط الصورة)
+SITE_POSSIBLE: Dict[str, dict] = {}    # V49.0: عروض محتملة غير متحقق منها (للمراجعة اليدوية فقط، لا تُرسل لتيليجرام)
+
+
+def _img_key(link: str) -> str:
+    return str(link or "").lower().split("?")[0].rstrip("/")
+
+
+def _note_img(link: str, url: str) -> None:
+    try:
+        if link and url and str(url).startswith("http") and len(SITE_IMG) < 20000:
+            SITE_IMG[_img_key(link)] = str(url)
+    except Exception:
+        pass
+
+
 def get_domain_semaphore(store_id: str) -> threading.Semaphore:
     return _DOMAIN_SEMAPHORES.get(store_id, _DEFAULT_SEM)
 
@@ -303,6 +319,11 @@ def sanitize_state(raw_state: Any) -> dict:
                 clean[k]["alert"] = str(v.get("alert"))[:1800]
             if v.get("via") in ("own_page", "listing", "ark", "lowqta"):
                 clean[k]["via"] = v.get("via")
+            if isinstance(v.get("site"), dict):
+                _s = v["site"]
+                clean[k]["site"] = {"img": str(_s.get("img") or "")[:300], "ref_price": safe_int(_s.get("ref_price")),
+                                    "saving_pct": safe_int(_s.get("saving_pct")), "deal_type": str(_s.get("deal_type") or "")[:80],
+                                    "rating": safe_float(_s.get("rating")), "reviews": safe_int(_s.get("reviews"))}
             if isinstance(v.get("src_age_h"), (int, float)):
                 clean[k]["src_age_h"] = float(v["src_age_h"])
     return clean
@@ -477,7 +498,12 @@ def _is_git_rebase_in_progress() -> bool:
 
 
 def commit_state(state: dict, history: dict, rules: dict, market_index: dict) -> bool:
-    target_files = [f for f in (STATE_FILE, HISTORY_FILE, RULES_FILE, MARKET_FILE, BLOCKED_FILE, STATS_FILE) if os.path.exists(f)]
+    try:   # V49.0: موقع العروض — أي خطأ هنا لا يمس البوت
+        import site_export
+        site_export.export_site(state, history, market_index, SITE_POSSIBLE)
+    except Exception as _se:
+        log(f"⚠ تصدير الموقع فشل (لا يؤثر على البوت): {_se}")
+    target_files = [f for f in (STATE_FILE, HISTORY_FILE, RULES_FILE, MARKET_FILE, BLOCKED_FILE, STATS_FILE, "docs/data.json") if os.path.exists(f)]
     if not target_files:
         return False
 
@@ -1565,6 +1591,9 @@ def extract_amazon_items(html_text: str, custom_blocked: Set[str], custom_bigram
             old = cur
 
         seen_asins.add(asin)
+        _im = div.select_one("img.s-image")
+        if _im is not None:
+            _note_img(f"https://www.amazon.eg/dp/{asin}", _im.get("src") or "")
         items.append({
             "title": title,
             "price": net_cur,
@@ -1625,6 +1654,18 @@ def _balanced_json_at(text: str, start: int, max_len: int = 30000) -> Optional[s
     return None
 
 
+def _noon_img(link: str, node: dict) -> None:
+    """صورة نون من image_key (أو أول عنصر في image_keys)."""
+    try:
+        k = node.get("image_key")
+        if not k and isinstance(node.get("image_keys"), list) and node["image_keys"]:
+            k = node["image_keys"][0]
+        if k and isinstance(k, str):
+            _note_img(link, f"https://f.nooncdn.com/p/{k}.jpg" if not k.startswith("http") else k)
+    except Exception:
+        pass
+
+
 def _noon_item_from_node(node: dict, custom_blocked: Set[str], custom_bigrams: Set[str], hint_cat: str, kw_tag: str, seen_links: Set[str], app_curr_egp: bool = True) -> Optional[dict]:
     sku = node.get("sku") or node.get("catalog_sku")
     name = node.get("name") or node.get("title")
@@ -1651,6 +1692,7 @@ def _noon_item_from_node(node: dict, custom_blocked: Set[str], custom_bigrams: S
     if cur < MIN_PRODUCT_PRICE_GLOBAL or is_phone_accessory(name, cur) or link in seen_links:
         return None
     seen_links.add(link)
+    _noon_img(link, node)
     plp_tags = str(node.get("plp_specifications") or node.get("deal_tag") or node.get("badge") or "")
     return {
         "title": clean_title(name), "price": cur, "old": old, "link": link,
@@ -1708,6 +1750,7 @@ def extract_noon_items(html_text: str, custom_blocked: Set[str], custom_bigrams:
                         link = f"https://www.noon.com/egypt-ar/{node_url}/{sku}/p/"
                         if cur >= MIN_PRODUCT_PRICE_GLOBAL and not is_phone_accessory(name, cur) and link not in seen_links:
                             seen_links.add(link)
+                            _noon_img(link, node)
                             items.append({
                                 "title": clean_title(name), "price": cur, "old": old, "link": link,
                                 "coupon": "", "has_event_badge": has_ev, "rating": rating,
@@ -2629,7 +2672,7 @@ def _ark_own_offer_price(it: dict) -> int:
     return 0
 
 
-# ================= «لقطة» (lowqta) — متتبع أسعار مصري مستقل (V48.3) =================
+# ================= «لقطة» (lowqta) — متتبع أسعار مصري مستقل (V49.0) =================
 # يُقرأ قراءة عادية (200 وملف robots.txt يسمح بكل ما نستخدمه). بديل إثبات سعر المتجر نفسه لأمازون/نون
 # عندما تُحجب صفحة المنتج — نفس نمط موافقة المستخدم (27/28 نوفمبر) ونفس شرط الـ2%، عبر موقع يفتح بشكل طبيعي.
 LQ_MIN_GAP = 3.0
@@ -3754,6 +3797,19 @@ def main() -> None:
                             diag["cross_matched"] += 1
                             continue
                     diag["reject_reasons"][reason] += 1
+                    try:   # V49.0: عرض محتمل للمراجعة اليدوية: خصم ظاهر 25%+ لكن بلا إثبات مستقل (لا يُرسل لتيليجرام أبدًا)
+                        if reason == "no_real_proof" and it.get("old", 0) > it["price"] > 0 and len(SITE_POSSIBLE) < 600:
+                            _dp = round((it["old"] - it["price"]) / it["old"] * 100)
+                            _rt = safe_float(it.get("rating"))
+                            if 25 <= _dp <= 80 and (_rt == 0 or _rt >= 3.7):
+                                SITE_POSSIBLE[clean_link] = {
+                                    "id": hashlib.md5(clean_link.encode()).hexdigest()[:8],
+                                    "title": it["title"], "store": st["name"], "cat": item_cat, "price": it["price"], "old": it["old"],
+                                    "drop_pct": _dp, "link": it.get("link") or clean_link, "ts": now, "rating": _rt,
+                                    "reviews": safe_int(it.get("reviews")), "img": SITE_IMG.get(_img_key(it.get("link") or clean_link), ""),
+                                }
+                    except Exception:
+                        pass
                     continue
 
                 it["clean_link"] = clean_link
@@ -4066,6 +4122,11 @@ def main() -> None:
                     "message_id": msg_id,
                     "auto_rewarded": False,
                     "rated_by": [],
+                    "site": {   # V49.0: بيانات موقع العروض
+                        "img": SITE_IMG.get(_img_key(it.get("clean_link") or it.get("link")), ""),
+                        "ref_price": safe_int(it.get("ref_price")), "saving_pct": safe_int(it.get("saving_pct")),
+                        "deal_type": str(it.get("deal_type") or ""), "rating": safe_float(it.get("rating")), "reviews": safe_int(it.get("reviews")),
+                    },
                     "alert": msg,   # V48.4: نص التنبيه كما أُرسل — قابل للمراجعة من المستودع
                     "via": ("lowqta" if it.get("price_via_lowqta") else ("ark" if it.get("price_via_ark_only") else ("listing" if it.get("price_via_listing") else "own_page"))),   # V48.4
                     **({"src_age_h": it["lq_fresh_h"]} if it.get("lq_fresh_h") is not None else {})   # V48.4

@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>رادار العروض</title>
+<style>
+:root{--bg:#f4f6f8;--card:#fff;--ink:#16202a;--mut:#667685;--acc:#0b7a4b;--warn:#b25e00;--bd:#e2e8ee}
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,"Segoe UI",Tahoma,Arial,sans-serif;background:var(--bg);color:var(--ink)}
+header{background:#0f2a3d;color:#fff;padding:14px 14px 10px;position:sticky;top:0;z-index:5}
+h1{margin:0 0 8px;font-size:18px}
+.tabs{display:flex;gap:6px;overflow-x:auto}
+.tab{flex:0 0 auto;padding:7px 12px;border-radius:18px;background:#1d4663;color:#cfe3f1;border:0;font-size:14px;cursor:pointer}
+.tab.on{background:#fff;color:#0f2a3d;font-weight:700}
+.bar{display:flex;flex-wrap:wrap;gap:8px;padding:10px 12px;background:#fff;border-bottom:1px solid var(--bd)}
+.bar input,.bar select{padding:8px 10px;border:1px solid var(--bd);border-radius:8px;font-size:14px;background:#fff}
+.bar input{flex:1 1 160px}
+.chips{display:flex;gap:6px;overflow-x:auto;padding:8px 12px}
+.chip{flex:0 0 auto;padding:5px 11px;border-radius:14px;border:1px solid var(--bd);background:#fff;font-size:13px;cursor:pointer}
+.chip.on{background:var(--acc);color:#fff;border-color:var(--acc)}
+.note{margin:8px 12px;padding:8px 10px;border-radius:8px;background:#fff6e5;color:var(--warn);font-size:13px}
+.note.g{background:#e8f6ee;color:var(--acc)}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:10px;padding:10px 12px 30px}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:10px;display:flex;gap:10px}
+.card img{width:92px;height:92px;object-fit:contain;border-radius:8px;background:#f0f3f6;flex:0 0 92px}
+.ph{width:92px;height:92px;border-radius:8px;background:#eef2f5;flex:0 0 92px;display:flex;align-items:center;justify-content:center;color:#9aa7b2;font-size:12px}
+.b{flex:1;min-width:0}
+.t{font-size:14px;line-height:1.35;max-height:3.9em;overflow:hidden;margin:0 0 4px}
+.p{font-size:18px;font-weight:700;color:var(--acc)}
+.o{font-size:12px;color:var(--mut)}
+.o s{margin-inline-start:4px}
+.m{font-size:12px;color:var(--mut);margin-top:3px}
+.tag{display:inline-block;font-size:11px;padding:1px 7px;border-radius:9px;background:#eef2f5;color:#44525f;margin-inline-end:4px}
+.tag.w{background:#fff0d9;color:var(--warn)}
+.tag.v{background:#e0f5ea;color:var(--acc)}
+a.go{display:inline-block;margin-top:5px;font-size:13px;color:#0a58ca;text-decoration:none}
+.cmp{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:10px}
+.cmp h3{margin:0 0 6px;font-size:14px}
+.cmp table{width:100%;border-collapse:collapse;font-size:13px}
+.cmp td{padding:4px 2px;border-top:1px solid var(--bd)}
+.cmp tr:first-of-type td{border-top:0}
+.best{color:var(--acc);font-weight:700}
+.empty{padding:30px;text-align:center;color:var(--mut)}
+footer{padding:8px 12px 24px;font-size:12px;color:var(--mut)}
+</style>
+</head>
+<body>
+<header>
+<h1>رادار العروض <span id="gen" style="font-size:12px;font-weight:400;opacity:.8"></span></h1>
+<div class="tabs">
+<button class="tab on" data-t="deals">عروض متحققة</button>
+<button class="tab" data-t="compare">مقارنة المتاجر</button>
+<button class="tab" data-t="possible">عروض محتملة (غير متحققة)</button>
+</div>
+</header>
+<div class="bar">
+<input id="q" type="search" placeholder="بحث بالاسم">
+<select id="store"><option value="">كل المتاجر</option></select>
+<select id="sort"></select>
+</div>
+<div class="chips" id="chips"></div>
+<div id="info"></div>
+<div id="out" class="grid"></div>
+<footer>الأسعار وقت الفحص وممكن تتغير. الصور من المتاجر. هذه الصفحة خاصة بالمستخدم.</footer>
+<script>
+const $=s=>document.querySelector(s);
+const esc=s=>String(s==null?"":s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const fmt=n=>Number(n).toLocaleString("en-US");
+const safeUrl=u=>/^https?:\/\//i.test(u||"")?u:"#";
+const STORE_AR={amazon:"أمازون",noon:"نون","2b":"2B",raneen:"رنين",jumia:"جوميا",carrefour:"كارفور",cairosales:"كايرو سيلز",dream2000:"دريم 2000",arkhasfeen:"أرخص فين"};
+let D=null,tab="deals",cat="";
+function ago(ts){const m=Math.max(0,Math.round((Date.now()/1000-ts)/60));if(m<60)return"منذ "+m+" دقيقة";const h=Math.round(m/60);if(h<48)return"منذ "+h+" ساعة";return"منذ "+Math.round(h/24)+" يوم"}
+function via(d){if(d.via==="lowqta")return'<span class="tag w">السعر مؤكد عبر لقطة'+(d.src_age_h!=null?" (مراجعة منذ "+Math.round(d.src_age_h)+" س)":"")+"</span>";
+ if(d.via==="listing")return'<span class="tag w">من صفحة القائمة (صفحة المنتج محجوبة)</span>';
+ if(d.via==="ark")return'<span class="tag w">مؤكد عبر أرخص فين</span>';
+ if(d.via==="own_page")return'<span class="tag v">مفحوص من صفحة المتجر</span>';return""}
+function img(u){return u?'<img loading="lazy" referrerpolicy="no-referrer" src="'+esc(u)+'" onerror="this.outerHTML=\'<div class=ph>بدون صورة</div>\'">':'<div class="ph">بدون صورة</div>'}
+function histLine(h,price){if(!h||!h.avg)return h&&h.obs_days?'<div class="m">تاريخنا: '+h.obs_days+' يوم رصد فقط (لا يكفي لمتوسط)</div>':"";
+ const diff=Math.round((h.avg-price)/h.avg*100);
+ return'<div class="m">متوسط تاريخنا ('+h.obs_days+' يوم): '+fmt(h.avg)+' (أدنى '+fmt(h.min)+' / أعلى '+fmt(h.max)+') — '+(diff>0?"أرخص من المتوسط بـ"+diff+"%":diff<0?"أغلى من المتوسط بـ"+(-diff)+"%":"قريب من المتوسط")+"</div>"}
+function dealCard(d){
+ const sv=d.ref>d.price?'<div class="o">قبل: <s>'+fmt(d.ref)+"</s> — وفر "+d.save_pct+"%"+(d.dtype?" ("+esc(d.dtype)+")":"")+"</div>":"";
+ const rt=d.rating>=3.7?"⭐ "+d.rating+(d.reviews?" ("+fmt(d.reviews)+")":""):"";
+ return'<div class="card">'+img(d.img)+'<div class="b"><p class="t">'+esc(d.title)+'</p><div class="p">'+fmt(d.price)+' ج.م</div>'+sv+histLine(d.hist,d.price)+
+ '<div class="m"><span class="tag">'+esc(d.store)+'</span>'+via(d)+'</div><div class="m">'+ago(d.ts)+" "+rt+' · #'+esc(d.id)+'</div><a class="go" target="_blank" rel="noopener noreferrer" href="'+esc(safeUrl(d.link))+'">فتح المنتج</a></div></div>'}
+function possCard(d){
+ return'<div class="card">'+img(d.img)+'<div class="b"><p class="t">'+esc(d.title)+'</p><div class="p" style="color:#b25e00">'+fmt(d.price)+' ج.م</div><div class="o">السعر المكتوب قبل الخصم: <s>'+fmt(d.old)+"</s> — خصم ظاهر "+d.drop_pct+"%</div>"+histLine(d.hist,d.price)+
+ '<div class="m"><span class="tag">'+esc(d.store)+'</span><span class="tag w">غير متحقق — راجعه يدويًا</span></div><div class="m">'+ago(d.ts)+' · #'+esc(d.id)+'</div><a class="go" target="_blank" rel="noopener noreferrer" href="'+esc(safeUrl(d.link))+'">فتح المنتج</a></div></div>'}
+function cmpCard(c){
+ const best=c.rows[0].price;
+ const rows=c.rows.map(r=>'<tr><td>'+esc(STORE_AR[r.store]||r.store)+'</td><td class="'+(r.price===best?"best":"")+'">'+fmt(r.price)+' ج.م</td><td>'+ago(r.ts)+'</td><td><a class="go" target="_blank" rel="noopener noreferrer" href="'+esc(safeUrl(r.link))+'">فتح</a></td></tr>').join("");
+ return'<div class="cmp"><h3>'+esc(c.label)+' <span class="tag w">فرق '+c.gap_pct+"% = "+fmt(c.gap)+' ج.م</span></h3><table>'+rows+"</table></div>"}
+function render(){
+ if(!D){$("#out").innerHTML='<div class="empty">جاري التحميل…</div>';return}
+ const q=$("#q").value.trim().toLowerCase(),st=$("#store").value,so=$("#sort").value;
+ let list=tab==="deals"?D.deals:tab==="possible"?D.possible:D.compare;
+ list=list.filter(x=>(!cat||x.cat===cat)&&(!q||(x.title||x.label||"").toLowerCase().includes(q))&&(!st||(tab==="compare"?x.rows.some(r=>r.store===st):(x.store||"").toLowerCase().includes(st))));
+ const keyf={new:x=>-(x.ts||0),save:x=>-(x.save_pct||x.drop_pct||x.gap_pct||0),low:x=>x.price||0,gap:x=>-(x.gap_pct||0)}[so]||(x=>0);
+ list=list.slice().sort((a,b)=>keyf(a)-keyf(b));
+ $("#info").innerHTML=tab==="possible"?'<div class="note">هذه عروض ظاهرة من صفحات المتاجر بخصم كبير لكن <b>بدون إثبات مستقل</b>. لم تُرسل لتيليجرام. راجعها بنفسك وأخبرنا بالنتيجة بالرقم (#) عشان البوت يتعلم.</div>':
+  tab==="compare"?'<div class="note">أسعار آخر 72 ساعة لنفس الموديل في أكثر من متجر (مطابقة تلقائية بالمواصفات، راجع المنتج قبل الاعتماد). ليست فحصًا حيًا.</div>':
+  '<div class="note g">كل هذه العروض أُرسلت لتيليجرام بعد فحص البوت. '+list.length+" عرض.</div>";
+ $("#out").innerHTML=list.length?list.map(tab==="deals"?dealCard:tab==="possible"?possCard:cmpCard).join(""):'<div class="empty">لا نتائج</div>'}
+function setup(){
+ const so=$("#sort");so.innerHTML=tab==="compare"?'<option value="gap">أكبر فرق</option>':tab==="deals"?'<option value="new">الأحدث</option><option value="save">أعلى خصم</option><option value="low">الأرخص</option>':'<option value="save">أعلى خصم ظاهر</option><option value="new">الأحدث</option><option value="low">الأرخص</option>';
+ const src=tab==="deals"?D.deals:tab==="possible"?D.possible:D.compare;
+ const cats=[...new Set(src.map(x=>x.cat))].filter(Boolean);
+ $("#chips").innerHTML='<span class="chip on" data-c="">الكل</span>'+cats.map(c=>'<span class="chip" data-c="'+esc(c)+'">'+esc(D.cat_labels[c]||c)+"</span>").join("");
+ const stores=new Set();src.forEach(x=>{if(tab==="compare")x.rows.forEach(r=>stores.add(r.store));else if(x.store)stores.add(x.store)});
+ $("#store").innerHTML='<option value="">كل المتاجر</option>'+[...stores].map(s=>'<option value="'+esc(tab==="compare"?s:s.split(" ")[0])+'">'+esc(STORE_AR[s]||s)+"</option>").join("");
+ cat="";render()}
+document.addEventListener("click",e=>{
+ const t=e.target.closest(".tab");if(t){document.querySelectorAll(".tab").forEach(x=>x.classList.remove("on"));t.classList.add("on");tab=t.dataset.t;if(D)setup();return}
+ const c=e.target.closest(".chip");if(c){document.querySelectorAll(".chip").forEach(x=>x.classList.remove("on"));c.classList.add("on");cat=c.dataset.c;render()}});
+["q","store","sort"].forEach(i=>$("#"+i).addEventListener("input",render));
+fetch("data.json?"+Date.now()).then(r=>r.json()).then(j=>{D=j;$("#gen").textContent="· آخر تحديث "+ago(j.generated);setup()}).catch(()=>{$("#out").innerHTML='<div class="empty">تعذر تحميل البيانات</div>'});
+render();
+</script>
+</body>
+</html>
