@@ -85,13 +85,13 @@ function dealCard(d){
  const sv=d.ref>d.price?'<div class="o">قبل: <s>'+fmt(d.ref)+"</s> — وفر "+d.save_pct+"%"+(d.dtype?" ("+esc(d.dtype)+")":"")+"</div>":"";
  const rt=d.rating>=3.7?"⭐ "+d.rating+(d.reviews?" ("+fmt(d.reviews)+")":""):"";
  return'<div class="card">'+img(d.img)+'<div class="b"><p class="t">'+esc(d.title)+'</p><div class="p">'+fmt(d.price)+' ج.م</div>'+sv+histLine(d.hist,d.price)+
- '<div class="m"><span class="tag">'+esc(d.store)+'</span>'+via(d)+'</div><div class="m">'+ago(d.ts)+" "+rt+' · #'+esc(d.id)+'</div><a class="go" target="_blank" rel="noopener noreferrer" href="'+esc(safeUrl(d.link))+'">فتح المنتج</a></div></div>'}
+ '<div class="m"><span class="tag">'+esc(d.store)+'</span>'+via(d)+'</div><div class="m">'+ago(d.ts)+" "+rt+' · #'+esc(d.id)+'</div><a class="go" href="'+esc(safeUrl(d.link))+'">فتح المنتج</a></div></div>'}
 function possCard(d){
  return'<div class="card">'+img(d.img)+'<div class="b"><p class="t">'+esc(d.title)+'</p><div class="p" style="color:#b25e00">'+fmt(d.price)+' ج.م</div><div class="o">السعر المكتوب قبل الخصم: <s>'+fmt(d.old)+"</s> — خصم ظاهر "+d.drop_pct+"%</div>"+histLine(d.hist,d.price)+
- '<div class="m"><span class="tag">'+esc(d.store)+'</span><span class="tag w">غير متحقق — راجعه يدويًا</span>'+(d.why?'<span class="tag">'+esc(d.why)+'</span>':"")+'</div><div class="m">'+ago(d.ts)+' · #'+esc(d.id)+'</div><a class="go" target="_blank" rel="noopener noreferrer" href="'+esc(safeUrl(d.link))+'">فتح المنتج</a></div></div>'}
+ '<div class="m"><span class="tag">'+esc(d.store)+'</span><span class="tag w">غير متحقق — راجعه يدويًا</span>'+(d.why?'<span class="tag">'+esc(d.why)+'</span>':"")+'</div><div class="m">'+ago(d.ts)+' · #'+esc(d.id)+'</div><a class="go" href="'+esc(safeUrl(d.link))+'">فتح المنتج</a></div></div>'}
 function cmpCard(c){
  const best=c.rows[0].price;
- const rows=c.rows.map(r=>'<tr><td>'+esc(STORE_AR[r.store]||r.store)+'</td><td class="'+(r.price===best?"best":"")+'">'+fmt(r.price)+' ج.م</td><td>'+ago(r.ts)+'</td><td><a class="go" target="_blank" rel="noopener noreferrer" href="'+esc(safeUrl(r.link))+'">فتح</a></td></tr>').join("");
+ const rows=c.rows.map(r=>'<tr><td>'+esc(STORE_AR[r.store]||r.store)+'</td><td class="'+(r.price===best?"best":"")+'">'+fmt(r.price)+' ج.م</td><td>'+ago(r.ts)+'</td><td><a class="go" href="'+esc(safeUrl(r.link))+'">فتح</a></td></tr>').join("");
  return'<div class="cmp"><h3>'+esc(c.label)+' <span class="tag w">فرق '+c.gap_pct+"% = "+fmt(c.gap)+' ج.م</span></h3><table>'+rows+"</table></div>"}
 function render(){
  if(!D){$("#out").innerHTML='<div class="empty">جاري التحميل…</div>';return}
