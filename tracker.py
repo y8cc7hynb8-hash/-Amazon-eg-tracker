@@ -363,7 +363,7 @@ def sanitize_market_index(raw_market: Any, now: int) -> dict:
                 p_v = safe_int(rec[0])
                 ts_v = safe_int(rec[1])
                 if p_v >= MIN_PRODUCT_PRICE_GLOBAL and ts_v >= cutoff:
-                    valid_stores[str(st_id)] = [p_v, ts_v, str(rec[2]) if len(rec) > 2 else ""]
+                    valid_stores[str(st_id)] = [p_v, ts_v, str(rec[2]) if len(rec) > 2 else ""] + ([str(rec[3])[:90]] if len(rec) > 3 and rec[3] else [])
         if valid_stores:
             clean[mkey] = valid_stores
     return clean
@@ -1654,6 +1654,24 @@ def _balanced_json_at(text: str, start: int, max_len: int = 30000) -> Optional[s
     return None
 
 
+def _card_img(card: Any, base: str) -> str:
+    """أول صورة منتج في كارت HTML (src أو data-src أو srcset)، بدون data: URIs."""
+    try:
+        for im in card.find_all("img", limit=4):
+            for att in ("src", "data-src", "data-original", "data-lazy-src"):
+                u = (im.get(att) or "").strip()
+                if u and not u.startswith("data:") and not u.endswith(".svg"):
+                    return urllib.parse.urljoin(base, u)
+            ss = (im.get("srcset") or im.get("data-srcset") or "").strip()
+            if ss:
+                u = ss.split(",")[0].strip().split(" ")[0]
+                if u and not u.startswith("data:"):
+                    return urllib.parse.urljoin(base, u)
+    except Exception:
+        pass
+    return ""
+
+
 def _noon_img(link: str, node: dict) -> None:
     """صورة نون من image_key (أو أول عنصر في image_keys)."""
     try:
@@ -1817,6 +1835,7 @@ def extract_noon_items(html_text: str, custom_blocked: Set[str], custom_bigrams:
 
         if cur >= MIN_PRODUCT_PRICE_GLOBAL and not is_phone_accessory(title, cur):
             seen_links.add(link)
+            _note_img(link, _card_img(a, "https://www.noon.com"))
             items.append({
                 "title": title, "price": cur, "old": old if old > cur else 0, "link": link,
                 "coupon": "", "has_event_badge": has_ev, "rating": 0.0, "reviews": 0,
@@ -1868,6 +1887,7 @@ def extract_jumia_items(html_text: str, custom_blocked: Set[str], custom_bigrams
 
         if cur >= MIN_PRODUCT_PRICE_GLOBAL and not is_phone_accessory(title, cur):
             seen_links.add(link)
+            _note_img(link, _card_img(card, "https://www.jumia.com.eg"))
             items.append({
                 "title": title, "price": cur, "old": old if old > cur else 0, "link": link,
                 "coupon": "", "has_event_badge": has_ev, "rating": rating, "reviews": reviews,
@@ -1930,6 +1950,7 @@ def extract_general_items(html_text: str, base_domain: str, custom_blocked: Set[
 
         if cur >= MIN_PRODUCT_PRICE_GLOBAL and not is_phone_accessory(title, cur):
             seen_links.add(link)
+            _note_img(link, _card_img(card, base_domain))
             items.append({
                 "title": title, "price": cur, "old": old if old > cur else 0, "link": link,
                 "coupon": "", "has_event_badge": False, "rating": 0.0, "reviews": 0,
@@ -3655,7 +3676,7 @@ def main() -> None:
                 st_bucket = market_index.setdefault(vk, {})
                 prev_m = st_bucket.get(c_st)
                 if not prev_m or (now - safe_int(prev_m[1]) > DAY) or it["price"] < safe_int(prev_m[0]):
-                    st_bucket[c_st] = [it["price"], now, it["link"]]
+                    st_bucket[c_st] = [it["price"], now, it["link"], str(it.get("title") or "")[:90]]
 
         items_by_store = defaultdict(list)
         for it in all_raw_items:
@@ -3797,16 +3818,18 @@ def main() -> None:
                             diag["cross_matched"] += 1
                             continue
                     diag["reject_reasons"][reason] += 1
-                    try:   # V49.0: عرض محتمل للمراجعة اليدوية: خصم ظاهر 25%+ لكن بلا إثبات مستقل (لا يُرسل لتيليجرام أبدًا)
-                        if reason == "no_real_proof" and it.get("old", 0) > it["price"] > 0 and len(SITE_POSSIBLE) < 600:
+                    try:   # V49.1: «عروض محتملة» — كل ما يبدو خصمًا ولم يمر، مع سبب الرفض ظاهرًا، للمراجعة اليدوية (لا يُرسل لتيليجرام أبدًا)
+                        _why_ar = {"no_real_proof": "بلا إثبات مستقل", "fake_inflated_old_price": "السعر القديم مشكوك (ربما مبالغ فيه)",
+                                   "low_product_rating": "تقييم المنتج منخفض", "competitor_is_cheaper_or_equal": "متجر آخر أرخص أو مساوٍ"}.get(reason)
+                        if _why_ar and it.get("old", 0) > it["price"] > 0 and len(SITE_POSSIBLE) < 1500:
                             _dp = round((it["old"] - it["price"]) / it["old"] * 100)
-                            _rt = safe_float(it.get("rating"))
-                            if 25 <= _dp <= 80 and (_rt == 0 or _rt >= 3.7):
+                            if 10 <= _dp <= 90:
                                 SITE_POSSIBLE[clean_link] = {
                                     "id": hashlib.md5(clean_link.encode()).hexdigest()[:8],
                                     "title": it["title"], "store": st["name"], "cat": item_cat, "price": it["price"], "old": it["old"],
-                                    "drop_pct": _dp, "link": it.get("link") or clean_link, "ts": now, "rating": _rt,
-                                    "reviews": safe_int(it.get("reviews")), "img": SITE_IMG.get(_img_key(it.get("link") or clean_link), ""),
+                                    "drop_pct": _dp, "link": it.get("link") or clean_link, "ts": now, "rating": safe_float(it.get("rating")),
+                                    "reviews": safe_int(it.get("reviews")), "why": _why_ar,
+                                    "img": SITE_IMG.get(_img_key(it.get("link") or clean_link), ""),
                                 }
                     except Exception:
                         pass
@@ -4157,9 +4180,9 @@ def main() -> None:
         commit_state(state, history, rules, market_index)
 
     finally:
-        if len(history) > 30000:
+        if len(history) > 45000:
             sorted_h = sorted(history.items(), key=lambda kv: safe_int(kv[1].get("ts") if isinstance(kv[1], dict) else 0))
-            history = dict(sorted_h[-30000:])
+            history = dict(sorted_h[-45000:])
         if len(market_index) > 15000:
             sorted_m = sorted(
                 market_index.items(),

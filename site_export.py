@@ -13,15 +13,52 @@ SITE_DIR = "docs"
 SITE_DATA = os.path.join(SITE_DIR, "data.json")
 DEALS_WINDOW_DAYS = 14
 MAX_DEALS = 400
-MAX_POSSIBLE = 120
+MAX_POSSIBLE = 700
 MAX_COMPARE = 150
 COMPARE_MAX_AGE = 72 * 3600
 
 CAT_LABELS = {
     "MOB": "موبايلات", "LAP": "لابتوبات", "TV": "شاشات وتلفزيونات", "APPL": "أجهزة منزلية",
     "GROC": "بقالة وسوبرماركت", "PERF": "عطور وعناية", "FASH": "أزياء وأحذية", "WATCH": "ساعات",
-    "TOOLS": "عدد وأدوات", "GEN": "أخرى",
+    "TOOLS": "عدد يدوية وكهربائية", "GEN": "أخرى", "ACC": "اكسسوارات موبايل", "ELEC": "إلكترونيات",
 }
+
+_NORM = str.maketrans({"أ": "ا", "إ": "ا", "آ": "ا", "ة": "ه", "ى": "ي", "ـ": ""})
+
+
+def _n(s: str) -> str:
+    return re.sub(r"[\u064B-\u065F]", "", str(s or "").lower().translate(_NORM))
+
+
+_ACC_RE = re.compile(
+    r"جراب|كفر|غطاء موبايل|غطاء هاتف|واقي|حماي[ةه] الشاش|سكرين|شاش[ةه] حماي|لاصق حماي|شاحن|كابل|كيبل|وصل[ةه]|محول|"
+    r"حامل موبايل|حامل هاتف|حامل تليفون|ستاند موبايل|بوب سوكت|"
+    r"\b(case|cover|protector|screen guard|tempered|charger|charging|cable|usb[- ]?c|lightning|adapter|phone holder|phone stand|magsafe|pop ?socket)\b")
+_TOOLS_RE = re.compile(
+    r"مفك|شنيور|دريل|مثقاب|منشار|مطرق[ةه]|زراديه|كماش[ةه]|مفتاح ربط|طقم عد[ةه]|عد[ةه] شغل|عد[ةه] يد|صندوق عد[ةه]|ماكينه لحام|لحام|"
+    r"صاروخ|سنفر[ةه]|مسدس سيليكون|ميزان ليزر|ميزان مياه|متر ليزر|كمبروسر|"
+    r"\b(drill|screwdriver|wrench|pliers|hammer|saw|grinder|sander|tool ?kit|tool ?set|socket set|impact driver|jigsaw|router bit)\b")
+_PHONE_EXCL_RE = re.compile(r"تابلت|ايباد|ipad|\btab\b|ساع[ةه]|watch|band|سماع|airpods|earbuds|buds|headphone|باور بانك|power ?bank")
+_ELEC_RE = re.compile(
+    r"سماع|ساع[ةه] ذكي|اير ?بودز|ماوس|كيبورد|راوتر|ماسح|كاميرا|سبيكر|مكبر صوت|باور بانك|تابلت|ايباد|بروجيكتور|طابع[ةه]|هارد|فلاش|ذاكر[ةه]|جيم ?باد|"
+    r"\b(airpods|earbuds|buds|headphone|headset|mouse|keyboard|router|speaker|power ?bank|tablet|ipad|smart ?watch|projector|printer|ssd|webcam|gamepad|monitor)\b")
+
+
+def site_cat(title: str, cat: str) -> str:
+    """تصنيف الموقع (أدق من تصنيف البوت): موبايلات | اكسسوارات موبايل | إلكترونيات | عدد يدوية وكهربائية."""
+    t = _n(title)
+    if _ACC_RE.search(t) and cat not in ("TV", "APPL", "PERF", "FASH", "GROC"):
+        return "ACC"
+    if cat == "TOOLS" or (cat in ("GEN", "APPL", "ELEC", "LAP") and _TOOLS_RE.search(t)):
+        return "TOOLS"
+    if cat == "MOB":
+        return "ELEC" if _PHONE_EXCL_RE.search(t) else "MOB"
+    if cat in ("LAP", "TV", "WATCH"):
+        return "ELEC"
+    if cat in ("GEN", "APPL") and _ELEC_RE.search(t):
+        return "ELEC"
+    return cat or "GEN"
+
 
 
 def _hist_stats(history: Dict[str, Any], link: str, now: int) -> Dict[str, Any]:
@@ -53,6 +90,19 @@ def _label_from_key(k: str) -> str:
     return " ".join(parts[1:]).replace("-", " ") if len(parts) > 1 else parts[0]
 
 
+def _health() -> dict:
+    """سطر صحة: آخر مسح وعدد ما قُرئ من أمازون/نون وهل المتجر متباطئ (يبين للمستخدم لماذا قد تقل العروض)."""
+    try:
+        with open("stats.json", encoding="utf-8") as f:
+            r = (json.load(f).get("runs") or [])[-1]
+        stt = r.get("stores", {})
+        return {"run": r.get("run"), "ts": r.get("ts"), "sent": r.get("sent"),
+                "amazon_raw": stt.get("amazon", {}).get("raw"), "noon_raw": stt.get("noon", {}).get("raw"),
+                "amazon_backoff": stt.get("amazon", {}).get("backoff_s"), "noon_backoff": stt.get("noon", {}).get("backoff_s")}
+    except Exception:
+        return {}
+
+
 def build_site_data(state: dict, history: dict, market_index: dict, possible: Dict[str, dict], now: int | None = None) -> dict:
     now = int(now or time.time())
     cutoff = now - DEALS_WINDOW_DAYS * DAY
@@ -66,7 +116,7 @@ def build_site_data(state: dict, history: dict, market_index: dict, possible: Di
             continue
         site = v.get("site") if isinstance(v.get("site"), dict) else {}
         hs = _hist_stats(history, v.get("link", ""), now)
-        cat = v.get("category") or "GEN"
+        cat = site_cat(v.get("title", ""), v.get("category") or "GEN")
         deals.append({
             "id": str(h)[:10],
             "title": v.get("title", ""),
@@ -90,6 +140,7 @@ def build_site_data(state: dict, history: dict, market_index: dict, possible: Di
 
     poss = sorted((p for p in possible.values() if isinstance(p, dict)), key=lambda p: p.get("drop_pct", 0), reverse=True)[:MAX_POSSIBLE]
     for p in poss:
+        p["cat"] = site_cat(p.get("title", ""), p.get("cat") or "GEN")
         p["hist"] = _hist_stats(history, p.get("link", ""), now)
 
     compare: List[dict] = []
@@ -102,8 +153,9 @@ def build_site_data(state: dict, history: dict, market_index: dict, possible: Di
                 pr, ts, link = int(rec[0]), int(rec[1]), str(rec[2])
             except Exception:
                 continue
+            ttl = str(rec[3]) if len(rec) > 3 and rec[3] else ""
             if pr > 0 and now - ts <= COMPARE_MAX_AGE:
-                rows.append({"store": sid, "price": pr, "ts": ts, "link": link})
+                rows.append({"store": sid, "price": pr, "ts": ts, "link": link, "title": ttl})
         if len(rows) < 2:
             continue
         rows.sort(key=lambda r: r["price"])
@@ -111,20 +163,21 @@ def build_site_data(state: dict, history: dict, market_index: dict, possible: Di
         gap = (hi - lo) / hi
         if gap < 0.08 or gap > 0.45:
             continue
-        compare.append({"key": k, "label": _label_from_key(k), "cat": k.split("|")[0], "gap_pct": round(gap * 100), "gap": hi - lo, "rows": rows})
+        _t0 = next((r["title"] for r in rows if r.get("title")), "")
+        compare.append({"key": k, "label": _t0 or _label_from_key(k), "cat": site_cat(_t0 or _label_from_key(k), k.split("|")[0]), "gap_pct": round(gap * 100), "gap": hi - lo, "rows": rows})
     compare.sort(key=lambda c: c["gap_pct"], reverse=True)
     compare = compare[:MAX_COMPARE]
 
-    return {"generated": now, "cat_labels": CAT_LABELS, "deals": deals, "possible": poss, "compare": compare}
+    return {"generated": now, "cat_labels": CAT_LABELS, "deals": deals, "possible": poss, "compare": compare, "health": _health()}
 
 
 def export_site(state: dict, history: dict, market_index: dict, possible: Dict[str, dict]) -> bool:
     now = int(time.time())
     merged: Dict[str, dict] = {}
-    try:   # عروض «محتملة» من الجولات السابقة تبقى 24 ساعة (الجولة الواحدة قد تكون محجوبة)
+    try:   # عروض «محتملة» من الجولات السابقة تبقى 48 ساعة (الجولة الواحدة قد تكون محجوبة)
         with open(SITE_DATA, encoding="utf-8") as f:
             for q in (json.load(f).get("possible") or []):
-                if isinstance(q, dict) and q.get("link") and now - int(q.get("ts") or 0) < DAY:
+                if isinstance(q, dict) and q.get("link") and now - int(q.get("ts") or 0) < 2 * DAY:
                     q.pop("hist", None)
                     merged[q["link"]] = q
     except Exception:

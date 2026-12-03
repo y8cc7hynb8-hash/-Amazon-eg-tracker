@@ -49,6 +49,7 @@ footer{padding:8px 12px 24px;font-size:12px;color:var(--mut)}
 <body>
 <header>
 <h1>رادار العروض <span id="gen" style="font-size:12px;font-weight:400;opacity:.8"></span></h1>
+<div id="health" style="font-size:11px;opacity:.85;margin-bottom:6px"></div>
 <div class="tabs">
 <button class="tab on" data-t="deals">عروض متحققة</button>
 <button class="tab" data-t="compare">مقارنة المتاجر</button>
@@ -87,7 +88,7 @@ function dealCard(d){
  '<div class="m"><span class="tag">'+esc(d.store)+'</span>'+via(d)+'</div><div class="m">'+ago(d.ts)+" "+rt+' · #'+esc(d.id)+'</div><a class="go" target="_blank" rel="noopener noreferrer" href="'+esc(safeUrl(d.link))+'">فتح المنتج</a></div></div>'}
 function possCard(d){
  return'<div class="card">'+img(d.img)+'<div class="b"><p class="t">'+esc(d.title)+'</p><div class="p" style="color:#b25e00">'+fmt(d.price)+' ج.م</div><div class="o">السعر المكتوب قبل الخصم: <s>'+fmt(d.old)+"</s> — خصم ظاهر "+d.drop_pct+"%</div>"+histLine(d.hist,d.price)+
- '<div class="m"><span class="tag">'+esc(d.store)+'</span><span class="tag w">غير متحقق — راجعه يدويًا</span></div><div class="m">'+ago(d.ts)+' · #'+esc(d.id)+'</div><a class="go" target="_blank" rel="noopener noreferrer" href="'+esc(safeUrl(d.link))+'">فتح المنتج</a></div></div>'}
+ '<div class="m"><span class="tag">'+esc(d.store)+'</span><span class="tag w">غير متحقق — راجعه يدويًا</span>'+(d.why?'<span class="tag">'+esc(d.why)+'</span>':"")+'</div><div class="m">'+ago(d.ts)+' · #'+esc(d.id)+'</div><a class="go" target="_blank" rel="noopener noreferrer" href="'+esc(safeUrl(d.link))+'">فتح المنتج</a></div></div>'}
 function cmpCard(c){
  const best=c.rows[0].price;
  const rows=c.rows.map(r=>'<tr><td>'+esc(STORE_AR[r.store]||r.store)+'</td><td class="'+(r.price===best?"best":"")+'">'+fmt(r.price)+' ج.م</td><td>'+ago(r.ts)+'</td><td><a class="go" target="_blank" rel="noopener noreferrer" href="'+esc(safeUrl(r.link))+'">فتح</a></td></tr>').join("");
@@ -115,7 +116,7 @@ document.addEventListener("click",e=>{
  const t=e.target.closest(".tab");if(t){document.querySelectorAll(".tab").forEach(x=>x.classList.remove("on"));t.classList.add("on");tab=t.dataset.t;if(D)setup();return}
  const c=e.target.closest(".chip");if(c){document.querySelectorAll(".chip").forEach(x=>x.classList.remove("on"));c.classList.add("on");cat=c.dataset.c;render()}});
 ["q","store","sort"].forEach(i=>$("#"+i).addEventListener("input",render));
-fetch("data.json?"+Date.now()).then(r=>r.json()).then(j=>{D=j;$("#gen").textContent="· آخر تحديث "+ago(j.generated);setup()}).catch(()=>{$("#out").innerHTML='<div class="empty">تعذر تحميل البيانات</div>'});
+fetch("data.json?"+Date.now()).then(r=>r.json()).then(j=>{D=j;$("#gen").textContent="· آخر تحديث "+ago(j.generated);const h=j.health||{};if(h.run){let t="آخر مسح #"+h.run+": قرأ أمازون "+fmt(h.amazon_raw||0)+" / نون "+fmt(h.noon_raw||0)+" · أُرسل "+(h.sent||0);const sl=[h.amazon_backoff>0?"أمازون":0,h.noon_backoff>0?"نون":0].filter(Boolean).join(" و ");if(sl)t+=" · تباطؤ: "+sl;$("#health").textContent=t}setup()}).catch(()=>{$("#out").innerHTML='<div class="empty">تعذر تحميل البيانات</div>'});
 render();
 </script>
 </body>
