@@ -77,6 +77,44 @@ DATA_DIR = "data" if os.path.isdir("data") else "."
 STATE_FILE = os.path.join(DATA_DIR, "sent_deals.json")
 HISTORY_FILE = os.path.join(DATA_DIR, "history.json")
 RULES_FILE = os.path.join(DATA_DIR, "learned_rules.json")
+
+# V49.4: تفضيلات المستخدم الشخصية (إعجابات/حظر) لا تُحفظ علنًا — تُشفَّر داخل learned_rules.json بمفتاح RULES_KEY
+RULES_PRIVATE_KEYS = ("liked_brands", "word_strikes", "bigram_strikes", "blocked_deals", "blocked_keywords", "blocked_bigrams")
+
+
+def _rules_fernet():
+    k = os.environ.get("RULES_KEY", "").strip()
+    if not k:
+        return None
+    try:
+        from cryptography.fernet import Fernet
+        return Fernet(k.encode())
+    except Exception:
+        return None
+
+
+def save_rules(rules: dict) -> None:
+    payload = dict(rules)
+    f = _rules_fernet()
+    if f is not None:
+        secret = {k2: payload.pop(k2) for k2 in RULES_PRIVATE_KEYS if k2 in payload}
+        try:
+            payload["_sealed"] = f.encrypt(json.dumps(secret, ensure_ascii=False).encode()).decode()
+        except Exception:
+            payload.update(secret)
+    save_json(RULES_FILE, payload)
+
+
+def load_rules() -> dict:
+    data = load_json(RULES_FILE)
+    if isinstance(data, dict) and data.get("_sealed"):
+        f = _rules_fernet()
+        if f is not None:
+            try:
+                data.update(json.loads(f.decrypt(data.pop("_sealed").encode()).decode()))
+            except Exception as e:
+                log(f"⚠ تعذر فك تشفير تفضيلات المستخدم: {e}")
+    return data
 MARKET_FILE = os.path.join(DATA_DIR, "market_index.json")
 BLOCKED_FILE = os.path.join(DATA_DIR, "blocked_stores.json")
 STATS_FILE = os.path.join(DATA_DIR, "stats.json")
@@ -535,7 +573,7 @@ def commit_state(state: dict, history: dict, rules: dict, market_index: dict) ->
                 subprocess.run(["git", "rebase", "--abort"], capture_output=True, check=False)
             save_json(STATE_FILE, state)
             save_json(HISTORY_FILE, history)
-            save_json(RULES_FILE, rules)
+            save_rules(rules)
             save_json(MARKET_FILE, market_index)
             return False
 
@@ -3564,7 +3602,7 @@ def main() -> None:
 
     state = sanitize_state(load_json(STATE_FILE))
     history = sanitize_history(load_json(HISTORY_FILE), now)
-    rules = sanitize_rules(load_json(RULES_FILE))
+    rules = sanitize_rules(load_rules())
     BOT_BACKOFF.update({str(k): safe_float(v) for k, v in (rules.get("fetch_backoff") or {}).items() if safe_float(v) > 0})   # V48.1: تراجع الجلب يستمر بين الجولات
     market_index = sanitize_market_index(load_json(MARKET_FILE), now)
     blocked_raw = load_json(BLOCKED_FILE)
@@ -4171,7 +4209,7 @@ def main() -> None:
         save_json(STATE_FILE, state)
         save_json(HISTORY_FILE, history)
         rules["fetch_backoff"] = {k: round(v, 2) for k, v in BOT_BACKOFF.items() if v > 0.5}   # V48.1
-        save_json(RULES_FILE, rules)
+        save_rules(rules)
         save_json(MARKET_FILE, market_index)
         if ARK_PAUSE["until"] > 0:
             blocked_stores["arkhasfeen"] = int(ARK_PAUSE["until"])
@@ -4197,7 +4235,7 @@ def main() -> None:
         save_json(STATE_FILE, state)
         save_json(HISTORY_FILE, history)
         rules["fetch_backoff"] = {k: round(v, 2) for k, v in BOT_BACKOFF.items() if v > 0.5}   # V48.1
-        save_json(RULES_FILE, rules)
+        save_rules(rules)
         save_json(MARKET_FILE, market_index)
         if ARK_PAUSE["until"] > 0:
             blocked_stores["arkhasfeen"] = int(ARK_PAUSE["until"])
