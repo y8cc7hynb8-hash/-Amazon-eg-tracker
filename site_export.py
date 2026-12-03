@@ -13,7 +13,7 @@ SITE_DIR = "docs"
 SITE_DATA = os.path.join(SITE_DIR, "data.json")
 DEALS_WINDOW_DAYS = 14
 MAX_DEALS = 400
-MAX_POSSIBLE = 700
+MAX_POSSIBLE = 1500
 MAX_COMPARE = 150
 COMPARE_MAX_AGE = 72 * 3600
 
@@ -203,10 +203,10 @@ def export_site(state: dict, history: dict, market_index: dict, possible: Dict[s
             for q in (json.load(f).get("possible") or []):
                 if isinstance(q, dict) and q.get("link") and now - int(q.get("ts") or 0) < 2 * DAY:
                     q.pop("hist", None)
-                    merged[q["link"]] = q
+                    merged[q["link"].lower()] = q   # مفتاح موحّد بأحرف صغيرة حتى لا يتكرر نفس المنتج بين الجولات
     except Exception:
         pass
-    merged.update(possible)
+    merged.update({str(k).lower(): v for k, v in possible.items()})
     # لا تعرض «محتمل» لعرض أُرسل ومتحقق منه بالفعل
     sent_links = {str(v.get("link", "")).lower() for v in state.values() if isinstance(v, dict)}
     merged = {k: q for k, q in merged.items() if str(q.get("link", "")).lower() not in sent_links}
