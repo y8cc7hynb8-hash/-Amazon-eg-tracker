@@ -527,6 +527,29 @@ def save_json(path: str, data: dict) -> bool:
         return False
 
 
+def _git_sync_with_priority() -> bool:
+    """V49.5: دمج مع origin/main مع أولوية لنسخة البوت المحلية من ملفات الحالة عند التعارض.
+    قبل هذا: أي دفع خارجي (تعديل كود) أثناء جولة كان يصطدم بتعديل البوت لنفس الملفات
+    (learned_rules.json/data.json) فيفشل الـ rebase ويبقى الالتزام المحلي عالقًا للأبد — كل المسحات تضيع."""
+    subprocess.run(["git", "fetch", "origin", "main"], capture_output=True, check=False)
+    rb = subprocess.run(["git", "rebase", "origin/main"], capture_output=True, text=True, check=False)
+    if rb.returncode == 0:
+        return True
+    for _ in range(10):
+        if not _is_git_rebase_in_progress():
+            return True
+        conf = subprocess.run(["git", "diff", "--name-only", "--diff-filter=U"], capture_output=True, text=True, check=False)
+        files = [f for f in conf.stdout.splitlines() if f.strip()]
+        if files:
+            subprocess.run(["git", "checkout", "--theirs", "--"] + files, capture_output=True, check=False)
+            subprocess.run(["git", "add", "--"] + files, capture_output=True, check=False)
+        cont = subprocess.run(["git", "-c", "core.editor=true", "rebase", "--continue"], capture_output=True, text=True, check=False)
+        if cont.returncode != 0 and _is_git_rebase_in_progress():
+            subprocess.run(["git", "rebase", "--skip"], capture_output=True, check=False)   # التزام أصبح فارغًا بعد الحل
+    subprocess.run(["git", "rebase", "--abort"], capture_output=True, check=False)
+    return not _is_git_rebase_in_progress()
+
+
 def _is_git_rebase_in_progress() -> bool:
     res = subprocess.run(["git", "rev-parse", "--git-dir"], capture_output=True, text=True, check=False)
     if res.returncode != 0:
@@ -567,10 +590,10 @@ def commit_state(state: dict, history: dict, rules: dict, market_index: dict) ->
         if c_res.returncode != 0:
             return False
 
-        pull_res = subprocess.run(["git", "pull", "--rebase", "origin", "main"], capture_output=True, text=True, check=False)
-        if pull_res.returncode != 0:
-            if _is_git_rebase_in_progress():
-                subprocess.run(["git", "rebase", "--abort"], capture_output=True, check=False)
+        if not _git_sync_with_priority():
+            # لا يبقى أي التزام محلي عالق يُفشل كل المزامنات القادمة — نعود لآخر نسخة بعيدة والتغييرات محفوظة على القرص
+            subprocess.run(["git", "fetch", "origin", "main"], capture_output=True, check=False)
+            subprocess.run(["git", "reset", "--soft", "origin/main"], capture_output=True, check=False)
             save_json(STATE_FILE, state)
             save_json(HISTORY_FILE, history)
             save_rules(rules)
@@ -578,6 +601,9 @@ def commit_state(state: dict, history: dict, rules: dict, market_index: dict) ->
             return False
 
         push_res = subprocess.run(["git", "push", "origin", "main"], capture_output=True, text=True, check=False)
+        if push_res.returncode != 0:   # سباق دفع آخر — مزامنة ثم محاولة أخيرة
+            if _git_sync_with_priority():
+                push_res = subprocess.run(["git", "push", "origin", "main"], capture_output=True, text=True, check=False)
         if push_res.returncode == 0:
             log("💾 تم حفظ ومزامنة الذاكرة والسجل السوقي في GitHub بنجاح.")
             return True
