@@ -4142,6 +4142,7 @@ def main() -> None:
                     "store": it["store"],
                     "kw": it.get("kw", ""),
                     "link": it["clean_link"],
+                    "url": it["link"].split("?")[0].rstrip("/"),   # V49.2: الرابط الأصلي بحالته الصحيحة للعرض (clean_link صغير الأحرف لأغراض المطابقة فقط)
                     "message_id": msg_id,
                     "auto_rewarded": False,
                     "rated_by": [],

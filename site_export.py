@@ -103,6 +103,27 @@ def _health() -> dict:
         return {}
 
 
+_ALERT_URL_RE = re.compile(r"\U0001f517\s*(https?://\S+)")
+
+
+def _display_link(v: dict) -> str:
+    """رابط العرض الأصلي: state['link'] مُصغَّر الأحرف (مفتاح مطابقة)، فنفضّل url المحفوظ أو المستخرج من نص التنبيه."""
+    u = str(v.get("url") or "")
+    if u.startswith("http"):
+        return u
+    m = _ALERT_URL_RE.search(str(v.get("alert") or ""))
+    if m:
+        import html as _h
+        return _h.unescape(m.group(1)).rstrip(".,،")
+    u = str(v.get("link") or "")
+    # إصلاح حالة الأحرف: ASIN أمازون ورمز نون كلاهما بأحرف كبيرة معياريًا، والمسار حساس للحالة
+    if "amazon.eg" in u:
+        u = re.sub(r"(/(?:dp|gp/product)/)([a-z0-9]{10})", lambda m2: m2.group(1) + m2.group(2).upper(), u)
+    elif "noon.com" in u:
+        u = re.sub(r"(/n)([0-9]+[a-z]?)(/)", lambda m2: m2.group(1) + m2.group(2).upper() + m2.group(3), u)
+    return u
+
+
 def build_site_data(state: dict, history: dict, market_index: dict, possible: Dict[str, dict], now: int | None = None) -> dict:
     now = int(now or time.time())
     cutoff = now - DEALS_WINDOW_DAYS * DAY
@@ -114,6 +135,9 @@ def build_site_data(state: dict, history: dict, market_index: dict, possible: Di
         ts = int(v.get("ts") or 0)
         if ts < cutoff or not v.get("link") or not v.get("price"):
             continue
+        disp_link = _display_link(v)
+        if not disp_link.startswith("http"):
+            continue
         site = v.get("site") if isinstance(v.get("site"), dict) else {}
         hs = _hist_stats(history, v.get("link", ""), now)
         cat = site_cat(v.get("title", ""), v.get("category") or "GEN")
@@ -124,7 +148,7 @@ def build_site_data(state: dict, history: dict, market_index: dict, possible: Di
             "cat": cat,
             "price": int(v.get("price")),
             "ts": ts,
-            "link": v.get("link"),
+            "link": disp_link,
             "img": site.get("img", ""),
             "ref": site.get("ref_price", 0),
             "save_pct": site.get("saving_pct", 0),
