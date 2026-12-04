@@ -4161,11 +4161,47 @@ def _daily_report(rules: dict, runs: List[dict], now: int) -> None:
         rules["daily_report_date"] = today
 
 
+_LOCK_FH = [None]
+
+
+def _sat_single_instance(wait_s: int = 900) -> None:
+    """V50.8: قفل نظام التشغيل على اللابتوب: نسخة واحدة تعمل في كل لحظة؛ النسخة الثانية تنتظر ثم تخرج. يُحرَّر القفل تلقائياً بموت العملية."""
+    try:
+        os.makedirs(DATA_DIR, exist_ok=True)
+        fh = open(os.path.join(DATA_DIR, "instance.lock"), "a+")
+        t_end = time.time() + wait_s
+        warned = False
+        while True:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+                    fh.seek(0)
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                _LOCK_FH[0] = fh
+                return
+            except OSError:
+                if not warned:
+                    log("⛔ نسخة أخرى من البوت تعمل الآن على هذا اللابتوب، أنتظر دوري (قفل النسخة الواحدة)")
+                    warned = True
+                if time.time() > t_end:
+                    log("⛔ انتهى الانتظار، أخرج دون مسح (النسخة الأخرى ما زالت تعمل)")
+                    sys.exit(0)
+                time.sleep(20)
+    except SystemExit:
+        raise
+    except Exception as e:
+        log(f"⚠ تعذر القفل: {e}")
+
+
 def main() -> None:
     t0 = time.time()
     now = int(t0)
 
     if SAT:
+        _sat_single_instance()
         _sat_prepare()
     _ark_oracle_load()
     state = sanitize_state(load_json(STATE_FILE))
