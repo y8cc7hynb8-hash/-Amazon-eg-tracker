@@ -601,29 +601,34 @@ def _merge_local_sent(state: dict) -> int:
 
 
 def _commit_satellite(state: dict, base_keys: Set[str]) -> bool:
-    """V50: اللابتوب يدفع ملفًا واحدًا فقط (local/sent_local.json). لا تعارض مع ملفات السحابة."""
+    """V50: اللابتوب يدفع ملفين فقط (local/sent_local.json و local/ark_cache.json). لا تعارض مع ملفات السحابة."""
     try:
         new = {k: v for k, v in state.items() if k not in base_keys and isinstance(v, dict)}
-        if not new:
+        files: List[str] = []
+        if new:
+            os.makedirs("local", exist_ok=True)
+            cur = load_json(LOCAL_SENT_FILE)
+            cur = cur if isinstance(cur, dict) else {}
+            cur.update(new)
+            cutoff = int(time.time()) - 16 * DAY
+            cur = {k: v for k, v in cur.items() if isinstance(v, dict) and safe_int(v.get("ts")) >= cutoff}
+            save_json(LOCAL_SENT_FILE, cur)
+            files.append(LOCAL_SENT_FILE)
+        if _ARK_ORACLE_DIRTY[0] and os.path.exists(ARK_REMOTE_FILE):
+            files.append(ARK_REMOTE_FILE)
+        if not files:
             return True
-        os.makedirs("local", exist_ok=True)
-        cur = load_json(LOCAL_SENT_FILE)
-        cur = cur if isinstance(cur, dict) else {}
-        cur.update(new)
-        cutoff = int(time.time()) - 16 * DAY
-        cur = {k: v for k, v in cur.items() if isinstance(v, dict) and safe_int(v.get("ts")) >= cutoff}
-        save_json(LOCAL_SENT_FILE, cur)
         subprocess.run(["git", "config", "user.name", "deals-radar-laptop"], check=False)
         subprocess.run(["git", "config", "user.email", "laptop@users.noreply.github.com"], check=False)
-        subprocess.run(["git", "add", "--", LOCAL_SENT_FILE], capture_output=True, check=False)
-        c = subprocess.run(["git", "commit", "-m", "chore: laptop sent list", "--only", "--", LOCAL_SENT_FILE], capture_output=True, text=True, check=False)
+        subprocess.run(["git", "add", "--"] + files, capture_output=True, check=False)
+        c = subprocess.run(["git", "commit", "-m", "chore: laptop sent list / proof cache", "--only", "--"] + files, capture_output=True, text=True, check=False)
         if c.returncode != 0:
             return False
         for _ in range(2):
             if not _git_sync_with_priority():
                 break
             if subprocess.run(["git", "push", "origin", "main"], capture_output=True, text=True, check=False).returncode == 0:
-                log("💾 اللابتوب: تم رفع قائمة المرسل local/sent_local.json")
+                log("💾 اللابتوب: تم رفع " + " و ".join(files))
                 return True
         subprocess.run(["git", "fetch", "origin", "main"], capture_output=True, check=False)
         subprocess.run(["git", "reset", "--soft", "origin/main"], capture_output=True, check=False)
@@ -641,7 +646,7 @@ def commit_state(state: dict, history: dict, rules: dict, market_index: dict) ->
         site_export.export_site(state, history, market_index, SITE_POSSIBLE)
     except Exception as _se:
         log(f"⚠ تصدير الموقع فشل (لا يؤثر على البوت): {_se}")
-    target_files = [f for f in (STATE_FILE, HISTORY_FILE, RULES_FILE, MARKET_FILE, BLOCKED_FILE, STATS_FILE, "docs/data.json") if os.path.exists(f)]
+    target_files = [f for f in (STATE_FILE, HISTORY_FILE, RULES_FILE, MARKET_FILE, BLOCKED_FILE, STATS_FILE, "docs/data.json", ARK_QUEUE_FILE) if os.path.exists(f)]
     if not target_files:
         return False
 
@@ -2254,7 +2259,7 @@ def _browser_get_html(url: str) -> str:
     return _browser_call("html", url) or ""
 
 
-def _ark_get_json(url: str) -> Optional[dict]:
+def _ark_get_json_live(url: str) -> Optional[dict]:
     """طلب JSON من «أرخص فين» بخنق وإعادة محاولة عند 429. يرجع None عند أي فشل (= غير معروف، وليس «لا يوجد أرخص»)."""
     if BROWSER_FETCH:
         with _ARK_NET_LOCK:
@@ -2310,6 +2315,108 @@ def _ark_get_json(url: str) -> Optional[dict]:
             except Exception:
                 return None
     return None
+
+
+# V50.4: «مصدر الإثبات» — حين تكون أرخص فين موقوفة على السحابة، يجلب اللابتوب (بالمتصفح) نفس الاستعلامات التي طلبتها السحابة
+# ويحفظها في local/ark_cache.json؛ تقرأها السحابة لو كانت أحدث من ARK_REMOTE_MAX_AGE. نفس البيانات ونفس الفحوص، بلا تخفيف أي شرط.
+ARK_QUEUE_FILE = os.path.join(CLOUD_DATA_DIR, "proof_queue.json")
+ARK_REMOTE_FILE = os.path.join("local", "ark_cache.json")
+ARK_REMOTE_MAX_AGE = 3 * 3600
+ARK_REMOTE: Dict[str, dict] = {}
+ARK_QUEUE: Dict[str, int] = {}
+ARK_ORACLE_DIAG: Counter = Counter()
+_ARK_ORACLE_DONE = [False]
+_ARK_ORACLE_DIRTY = [False]
+
+
+def _ark_trim(data: dict) -> dict:
+    """يحتفظ فقط بالحقول التي يقرؤها البوت (حجم صغير في المستودع)."""
+    out = []
+    for p in (data.get("products") or [])[:8]:
+        if not isinstance(p, dict):
+            continue
+        offs = []
+        for o in (p.get("offers") or [])[:14]:
+            if isinstance(o, dict):
+                offs.append({k: o.get(k) for k in ("store_name", "store", "price", "in_stock", "title", "url", "imported") if k in o})
+        out.append({"reference_title": p.get("reference_title"), "name": p.get("name"), "store_count": p.get("store_count"),
+                    "verdict": {"typical_price": (p.get("verdict") or {}).get("typical_price")}, "offers": offs})
+    return {"products": out}
+
+
+def _ark_get_json(url: str) -> Optional[dict]:
+    data = _ark_get_json_live(url)
+    if data is not None or SAT or "/api/search" not in url:
+        return data
+    ent = ARK_REMOTE.get(url)
+    if isinstance(ent, dict) and isinstance(ent.get("data"), dict) and time.time() - safe_int(ent.get("ts")) <= ARK_REMOTE_MAX_AGE:
+        ARK_ORACLE_DIAG["remote_hit"] += 1
+        return ent["data"]
+    ARK_ORACLE_DIAG["remote_miss"] += 1
+    if len(ARK_QUEUE) < 150:
+        ARK_QUEUE[url] = int(time.time())
+    return None
+
+
+def _ark_oracle_load() -> None:
+    """السحابة: حمّل ما جلبه اللابتوب."""
+    if SAT:
+        return
+    try:
+        d = load_json(ARK_REMOTE_FILE)
+        if isinstance(d, dict):
+            ARK_REMOTE.clear()
+            ARK_REMOTE.update({k: v for k, v in d.items() if isinstance(v, dict)})
+            fresh = sum(1 for v in ARK_REMOTE.values() if time.time() - safe_int(v.get("ts")) <= ARK_REMOTE_MAX_AGE)
+            log(f"🛰 مصدر الإثبات: {fresh} استعلام حديث من اللابتوب (من {len(ARK_REMOTE)})")
+    except Exception:
+        pass
+
+
+def _ark_oracle_finish() -> None:
+    """السحابة تكتب قائمة ما طلبته وتعذّر؛ اللابتوب يجلبها ويحفظ الأجوبة (مرة واحدة لكل جولة)."""
+    if _ARK_ORACLE_DONE[0]:
+        return
+    _ARK_ORACLE_DONE[0] = True
+    try:
+        if not SAT:
+            save_json(ARK_QUEUE_FILE, {"ts": int(time.time()), "urls": list(ARK_QUEUE.keys())[:150]})
+            if ARK_ORACLE_DIAG:
+                log(f"🛰 مصدر الإثبات: {dict(ARK_ORACLE_DIAG)} | في الطابور: {len(ARK_QUEUE)}")
+            return
+        if not BROWSER_FETCH:
+            return
+        q = load_json(ARK_QUEUE_FILE)
+        urls = [u for u in (q.get("urls") if isinstance(q, dict) else []) or [] if isinstance(u, str) and u.startswith("https://arkhasfeen.com/api/search?q=")]
+        cache = load_json(ARK_REMOTE_FILE)
+        cache = cache if isinstance(cache, dict) else {}
+        now_ = int(time.time())
+        todo = [u for u in urls if now_ - safe_int((cache.get(u) or {}).get("ts")) > 3600][:40]
+        for u in todo:
+            if ARK_PAUSE["until"] > time.time():
+                ARK_ORACLE_DIAG["paused"] += 1
+                break
+            with _ARK_NET_LOCK:
+                gap = ARK_MIN_GAP - (time.time() - _ARK_LAST_CALL[0])
+                if gap > 0:
+                    time.sleep(gap)
+                _ARK_LAST_CALL[0] = time.time()
+            d = _browser_get_json(u)
+            if isinstance(d, dict) and isinstance(d.get("products"), list):
+                cache[u] = {"ts": int(time.time()), "data": _ark_trim(d)}
+                ARK_ORACLE_DIAG["fetched"] += 1
+                _ARK_ORACLE_DIRTY[0] = True
+            else:
+                ARK_ORACLE_DIAG["failed"] += 1
+        cache = {u: v for u, v in cache.items() if now_ - safe_int(v.get("ts")) <= 8 * 3600}
+        if len(cache) > 250:
+            cache = dict(sorted(cache.items(), key=lambda kv: safe_int(kv[1].get("ts")))[-250:])
+        if _ARK_ORACLE_DIRTY[0]:
+            os.makedirs("local", exist_ok=True)
+            save_json(ARK_REMOTE_FILE, cache)
+        log(f"🛰 مصدر الإثبات (لابتوب): طابور {len(urls)} | {dict(ARK_ORACLE_DIAG)}")
+    except Exception as e:
+        log(f"⚠ مصدر الإثبات: {type(e).__name__}")
 
 
 def _arkhasfeen_lowest_price(cand: dict) -> Tuple[int, str]:
@@ -3826,6 +3933,7 @@ def main() -> None:
 
     if SAT:
         _sat_prepare()
+    _ark_oracle_load()
     state = sanitize_state(load_json(STATE_FILE))
     _m = _merge_local_sent(state)
     if SAT:
@@ -4468,6 +4576,7 @@ def main() -> None:
         else:
             blocked_stores.pop("arkhasfeen", None)
         save_json(BLOCKED_FILE, blocked_stores)
+        _ark_oracle_finish()
         commit_state(state, history, rules, market_index)
 
     finally:
@@ -4513,6 +4622,7 @@ def main() -> None:
             save_json(STATS_FILE, {"runs": _runs[-300:]})
         except Exception as e:
             log(f"⚠ تعذر حفظ stats.json: {e}")
+        _ark_oracle_finish()
         git_ok = commit_state(state, history, rules, market_index)
 
     pos = safe_int(rules.get("stats", {}).get("total_positive"))
