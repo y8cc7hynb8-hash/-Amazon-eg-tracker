@@ -3946,6 +3946,9 @@ def main() -> None:
     blocked_raw = load_json(BLOCKED_FILE)
     blocked_stores: Dict[str, int] = {str(k): safe_int(v) for k, v in blocked_raw.items() if safe_int(v) > 0}
     ARK_PAUSE["until"] = float(blocked_stores.get("arkhasfeen", 0))
+    if BROWSER_FETCH:   # V50.5: الإيقاف المخزَّن ناتج عن 403 للطلب العادي؛ المتصفح ناقل مختلف ثبت نجاحه فلا يخضع له
+        ARK_PAUSE["until"] = 0.0
+        blocked_stores.pop("arkhasfeen", None)
     if ARK_PAUSE["until"] > 0:
         ARK_DISC_DIAG["pause_loaded_remaining_min" if ARK_PAUSE["until"] > t0 else "probe_due"] += int(max(0, ARK_PAUSE["until"] - t0) // 60) or 1
 
@@ -4571,7 +4574,7 @@ def main() -> None:
         rules["fetch_backoff"] = {k: round(v, 2) for k, v in BOT_BACKOFF.items() if v > 0.5}   # V48.1
         save_rules(rules)
         save_json(MARKET_FILE, market_index)
-        if ARK_PAUSE["until"] > 0:
+        if ARK_PAUSE["until"] > 0 and not BROWSER_FETCH:
             blocked_stores["arkhasfeen"] = int(ARK_PAUSE["until"])
         else:
             blocked_stores.pop("arkhasfeen", None)
@@ -4598,7 +4601,7 @@ def main() -> None:
         rules["fetch_backoff"] = {k: round(v, 2) for k, v in BOT_BACKOFF.items() if v > 0.5}   # V48.1
         save_rules(rules)
         save_json(MARKET_FILE, market_index)
-        if ARK_PAUSE["until"] > 0:
+        if ARK_PAUSE["until"] > 0 and not BROWSER_FETCH:
             blocked_stores["arkhasfeen"] = int(ARK_PAUSE["until"])
         else:
             blocked_stores.pop("arkhasfeen", None)
