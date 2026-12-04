@@ -28,6 +28,7 @@ import threading
 import time
 import traceback
 import urllib.parse
+import queue
 from collections import Counter, defaultdict
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Set, Tuple
@@ -77,7 +78,7 @@ MAX_LIVE_VERIFICATIONS = 55
 LOCAL_ROLE = os.environ.get("LOCAL_ROLE", "").strip().lower()
 SAT = LOCAL_ROLE == "satellite"
 SAT_BASE_KEYS: Set[str] = set()
-SAT_ONLY_STORES = {"arkdisc"}   # المرحلة 1: اكتشاف أرخص فين فقط (محجوب على السيرفر السحابي)، لا تداخل مع مسح أمازون/نون السحابي
+SAT_ONLY_STORES = {"arkdisc"} | ({"jumia"} if (os.environ.get("BROWSER_FETCH", "").strip() == "1") else set())   # المرحلة 1: اكتشاف أرخص فين فقط (محجوب على السيرفر السحابي)، لا تداخل مع مسح أمازون/نون السحابي
 LOCAL_SENT_FILE = os.path.join("local", "sent_local.json")   # الملف الوحيد الذي يكتبه اللابتوب في المستودع
 CLOUD_DATA_DIR = "data" if os.path.isdir("data") else "."
 DATA_DIR = "local_run" if SAT else CLOUD_DATA_DIR
@@ -1555,6 +1556,14 @@ def smart_fetch(url: str, store_id: str, is_amazon: bool = False, fast_mode: boo
             if _gap > 0:
                 time.sleep(_gap + random.uniform(0, 1.5))
             _AMZ_LAST[0] = time.time()
+        if BROWSER_FETCH and store_id == "jumia":
+            time.sleep(random.uniform(2.5, 4.5))   # وتيرة بطيئة ومحترمة
+            _h = _browser_get_html(url)
+            if _h and not is_blocked_page(_h, 200, is_amazon=False, store_id="jumia"):
+                _bo_ok(store_id)
+                return _h, False
+            FETCH_FAIL[store_id]["browser_none"] += 1
+            return "", False
         sleep_range = (0.6, 1.3) if store_id == "jumia" else ((0.15, 0.4) if fast_mode else (0.25, 0.55))
         time.sleep(random.uniform(*sleep_range))
         if BOT_BACKOFF.get(store_id, 0) > 0.5:
@@ -2145,38 +2154,14 @@ ARK_PAUSE = {"until": 0.0}   # V46.9: إيقاف مخزَّن بين المسح�
 ARK_HDR = {"User-Agent": "Mozilla/5.0", "Accept": "application/json"}
 
 
-# V50.1: جلب بمتصفح حقيقي (Chrome/Edge) على اللابتوب فقط، مُعطَّل افتراضياً (BROWSER_FETCH=1 + LOCAL_ROLE=satellite).
-# لا حلّ للتحديات ولا التفاف: إن لم يزُل تحدي Cloudflare من نفسه خلال 30 ثانية يُترك غير معروف (يُحسب كإيقاف).
+# V50.1: جلب بمتصفح حقيقي (Chrome/Edge/Brave) على اللابتوب فقط، مُعطَّل افتراضياً (BROWSER_FETCH=1 + LOCAL_ROLE=satellite).
+# لا حلّ للتحديات ولا التفاف: إن لم يزُل تحدي Cloudflare من نفسه خلال 30 ثانية يُترك غير معروف.
+# النافذة تعمل مصغّرة وخارج الشاشة (BROWSER_HEADLESS=1 لوضع بلا نافذة). متصفح واحد في خيط مخصّص (Playwright لا يقبل تعدد الخيوط).
 BROWSER_FETCH = SAT and os.environ.get("BROWSER_FETCH", "").strip() == "1"
-_BROWSER = {"pw": None, "ctx": None, "page": None, "failed": False}
-
-
-def _browser_page():
-    if _BROWSER["failed"]:
-        return None
-    if _BROWSER["page"] is not None:
-        return _BROWSER["page"]
-    try:
-        from playwright.sync_api import sync_playwright
-        pw = sync_playwright().start()
-        ctx = None
-        _brave = [os.path.join(os.environ.get("LOCALAPPDATA", ""), "BraveSoftware", "Brave-Browser", "Application", "brave.exe"),
-                  r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe",
-                  r"C:\Program Files (x86)\BraveSoftware\Brave-Browser\Application\brave.exe"]
-        for kw in [{"channel": "chrome"}, {"channel": "msedge"}] + [{"executable_path": b} for b in _brave if os.path.exists(b)]:
-            try:
-                ctx = pw.chromium.launch_persistent_context(os.path.join(DATA_DIR, "browser_profile"), headless=False, locale="ar-EG", **kw)
-                break
-            except Exception:
-                continue
-        if ctx is None:
-            _BROWSER["failed"] = True
-            return None
-        _BROWSER.update(pw=pw, ctx=ctx, page=ctx.new_page())
-        return _BROWSER["page"]
-    except Exception:
-        _BROWSER["failed"] = True
-        return None
+BROWSER_HEADLESS = os.environ.get("BROWSER_HEADLESS", "").strip() == "1"
+_BROWSER_Q: "queue.Queue" = queue.Queue()
+_BROWSER = {"thread": None, "failed": False, "which": "", "n_ok": 0}
+BROWSER_DIAG: Counter = Counter()
 
 
 def _browser_challenge(title: str) -> bool:
@@ -2184,29 +2169,88 @@ def _browser_challenge(title: str) -> bool:
     return "لحظة" in t or "just a moment" in t or "attention required" in t or "access denied" in t
 
 
-def _browser_get_json(url: str) -> Optional[dict]:
-    """يفتح صفحة الموقع الرئيسية في المتصفح ثم يقرأ نفس المصدر عبر fetch داخل الصفحة (نفس الأصل). None = غير معروف."""
-    page = _browser_page()
-    if page is None:
-        ARK_DISC_DIAG["browser_unavailable"] += 1
-        return None
+def _browser_worker() -> None:
+    page = None
     try:
-        from urllib.parse import urlparse
-        origin = "{u.scheme}://{u.netloc}/".format(u=urlparse(url))
-        if not page.url.startswith(origin):
-            page.goto(origin, wait_until="domcontentloaded", timeout=45000)
-        t0 = time.time()
-        while time.time() - t0 < 30 and _browser_challenge(page.title()):
-            time.sleep(2)
-        if _browser_challenge(page.title()):
-            ARK_DISC_DIAG["browser_challenge_not_cleared"] += 1
-            return None
-        data = page.evaluate("(u) => fetch(u).then(r => r.ok ? r.json() : null).catch(() => null)", url)
-        ARK_DISC_DIAG["browser_ok" if data else "browser_empty"] += 1
-        return data or None
-    except Exception as _be:
-        ARK_DISC_DIAG["browser_exc_" + type(_be).__name__] += 1
+        from playwright.sync_api import sync_playwright
+        pw = sync_playwright().start()
+        _brave = [os.path.join(os.environ.get("LOCALAPPDATA", ""), "BraveSoftware", "Brave-Browser", "Application", "brave.exe"),
+                  r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe",
+                  r"C:\Program Files (x86)\BraveSoftware\Brave-Browser\Application\brave.exe"]
+        ctx = None
+        for kw in [{"channel": "chrome"}, {"channel": "msedge"}] + [{"executable_path": b} for b in _brave if os.path.exists(b)]:
+            try:
+                ctx = pw.chromium.launch_persistent_context(
+                    os.path.join(DATA_DIR, "browser_profile"), headless=BROWSER_HEADLESS, locale="ar-EG",
+                    args=["--start-minimized", "--window-position=-32000,-32000", "--window-size=1100,800"], **kw)
+                _BROWSER["which"] = str(kw.get("channel") or kw.get("executable_path"))
+                break
+            except Exception:
+                continue
+        if ctx is None:
+            raise RuntimeError("no browser")
+        page = ctx.new_page()
+    except Exception:
+        _BROWSER["failed"] = True
+    while True:
+        kind, url, box = _BROWSER_Q.get()
+        res = None
+        try:
+            if page is None:
+                BROWSER_DIAG["unavailable"] += 1
+            else:
+                from urllib.parse import urlparse
+                origin = "{u.scheme}://{u.netloc}/".format(u=urlparse(url))
+                if kind == "json" and not page.url.startswith(origin):
+                    page.goto(origin, wait_until="domcontentloaded", timeout=45000)
+                elif kind == "html":
+                    page.goto(url, wait_until="domcontentloaded", timeout=45000)
+                t0 = time.time()
+                while time.time() - t0 < 30 and _browser_challenge(page.title()):
+                    time.sleep(2)
+                if _browser_challenge(page.title()):
+                    BROWSER_DIAG["challenge_not_cleared"] += 1
+                elif kind == "json":
+                    res = page.evaluate("(u) => fetch(u).then(r => r.ok ? r.json() : null).catch(() => null)", url) or None
+                else:
+                    try:
+                        page.wait_for_selector("article.prd", timeout=8000)
+                    except Exception:
+                        pass
+                    res = page.content()
+                if res:
+                    BROWSER_DIAG["ok_" + kind] += 1
+                    _BROWSER["n_ok"] += 1
+                elif not _browser_challenge(page.title()):
+                    BROWSER_DIAG["empty_" + kind] += 1
+        except Exception as _be:
+            BROWSER_DIAG["exc_" + type(_be).__name__] += 1
+        box.put(res)
+
+
+def _browser_call(kind: str, url: str):
+    if _BROWSER["failed"] and _BROWSER["thread"] is not None:
         return None
+    if _BROWSER["thread"] is None:
+        _BROWSER["thread"] = threading.Thread(target=_browser_worker, daemon=True)
+        _BROWSER["thread"].start()
+    box: "queue.Queue" = queue.Queue()
+    _BROWSER_Q.put((kind, url, box))
+    try:
+        return box.get(timeout=150)
+    except Exception:
+        BROWSER_DIAG["timeout"] += 1
+        return None
+
+
+def _browser_get_json(url: str) -> Optional[dict]:
+    r = _browser_call("json", url)
+    ARK_DISC_DIAG["browser_ok" if r else "browser_none"] += 1
+    return r
+
+
+def _browser_get_html(url: str) -> str:
+    return _browser_call("html", url) or ""
 
 
 def _ark_get_json(url: str) -> Optional[dict]:
@@ -2221,7 +2265,7 @@ def _ark_get_json(url: str) -> Optional[dict]:
                 time.sleep(gap)
             _ARK_LAST_CALL[0] = time.time()
             data_b = _browser_get_json(url)
-            if data_b is None and ARK_DISC_DIAG.get("browser_challenge_not_cleared", 0) >= 2 and not ARK_DISC_DIAG.get("browser_ok", 0):
+            if data_b is None and BROWSER_DIAG.get("challenge_not_cleared", 0) >= 2 and not BROWSER_DIAG.get("ok_json", 0):
                 ARK_PAUSE["until"] = time.time() + ARK_PAUSE_HOURS * 3600
                 ARK_DISC_DIAG["paused_after_browser_challenge"] += 1
             return data_b
@@ -4441,10 +4485,12 @@ def main() -> None:
                                   "rejects": dict(d_["reject_reasons"]),
                                   "fetch_fail": dict(FETCH_FAIL.get(sid_, {})),
                                   "backoff_s": round(BOT_BACKOFF.get(sid_, 0), 1)} for sid_, d_ in store_diag.items()},
-                "ark_discovery": dict(ARK_DISC_DIAG),
+                "ark_discovery": dict(ARK_DISC_DIAG), "browser": dict(BROWSER_DIAG), "browser_used": _BROWSER.get("which", ""),
                 "lowqta": dict(LQ_DIAG),
                 "by_cat": dict(CAT_DIAG),
             })
+            if BROWSER_FETCH:
+                log(f"🌐 المتصفح ({_BROWSER.get('which', '')}): {dict(BROWSER_DIAG)} | أرخص فين: { {k: v for k, v in ARK_DISC_DIAG.items() if k.startswith(('browser', 's_', 'deals_'))} }")
             save_json(STATS_FILE, {"runs": _runs[-300:]})
         except Exception as e:
             log(f"⚠ تعذر حفظ stats.json: {e}")
