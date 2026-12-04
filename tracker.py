@@ -2217,7 +2217,10 @@ def _browser_worker() -> None:
                 if _browser_challenge(page.title()):
                     BROWSER_DIAG["challenge_not_cleared"] += 1
                 elif kind == "json":
-                    res = page.evaluate("(u) => fetch(u).then(r => r.ok ? r.json() : null).catch(() => null)", url) or None
+                    res = page.evaluate("(u) => fetch(u).then(r => r.ok ? r.json() : {__http: r.status}).catch(() => null)", url) or None
+                    if isinstance(res, dict) and "__http" in res:
+                        BROWSER_DIAG["http_" + str(res["__http"])] += 1   # V50.8b: سبب الفراغ (429 = معدل، 404 = لا نتائج)
+                        res = None
                 else:
                     try:
                         page.wait_for_selector("article.prd", timeout=8000)
