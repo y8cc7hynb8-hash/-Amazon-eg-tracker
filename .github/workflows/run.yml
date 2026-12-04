@@ -41,6 +41,7 @@ jobs:
           CREATORS_API_CLIENT_ID: ${{ secrets.CREATORS_API_CLIENT_ID }}
           CREATORS_API_CLIENT_SECRET: ${{ secrets.CREATORS_API_CLIENT_SECRET }}
           RULES_KEY: ${{ secrets.RULES_KEY }}
+          WATCHLIST: ${{ secrets.WATCHLIST }}
         run: |
           for i in $(seq 1 10); do
             echo "===== Scan $i / 10 - $(date -u '+%Y-%m-%d %H:%M UTC') ====="

@@ -3927,6 +3927,125 @@ def _fetch_and_extract_task(
 
 # ================= الحلقة التنفيذية الرئيسية =================
 
+# V50.5: قائمة المتابعة — منتجات يبحث عنها المستخدم + حد سعر. الإعداد كله من سرّ WATCHLIST (JSON) فلا شيء شخصي في المستودع العلني.
+# المنطق: العنوان يطابق كل مجموعات الكلمات (all) ولا يحتوي أي كلمة استبعاد (none)، والسعر ضمن min/max، وإن وُجد drop_pct يجب أن يكون
+# السعر أقل من وسيط 30 يوماً لنفس الرابط بهذه النسبة (3+ أيام رصد). لا يُرسل شيء قبل إعادة فحص صفحة المتجر نفسها (حجب = غير مؤكد = لا إرسال).
+WATCH_MAX_PER_RUN = 6
+WATCH_DIAG: Counter = Counter()
+
+
+def _wl_norm(s: str) -> str:
+    s = (s or "").lower()
+    for a, b in (("أ", "ا"), ("إ", "ا"), ("آ", "ا"), ("ة", "ه"), ("ى", "ي"), ("،", " "), ("٫", "."), ("١", "1"), ("٢", "2"), ("٥", "5")):
+        s = s.replace(a, b)
+    return s
+
+
+def _wl_load() -> List[dict]:
+    raw = os.environ.get("WATCHLIST", "").strip()
+    if not raw:
+        return []
+    try:
+        data = json.loads(raw)
+        return [w for w in data if isinstance(w, dict) and w.get("name") and isinstance(w.get("all"), list)] if isinstance(data, list) else []
+    except Exception:
+        return []
+
+
+def _wl_match(w: dict, title_n: str) -> bool:
+    for grp in w.get("all", []):
+        alts = grp if isinstance(grp, list) else [grp]
+        if not any(_wl_norm(str(a)) in title_n for a in alts):
+            return False
+    return not any(_wl_norm(str(n)) in title_n for n in w.get("none", []))
+
+
+def _watchlist_run(items: List[dict], history: dict, state: dict, rules: dict, now: int) -> int:
+    if SAT:
+        return 0
+    wl = _wl_load()
+    if not wl:
+        return 0
+    cands: List[Tuple[float, dict, dict]] = []
+    seen_links: Set[str] = set()
+    for it in items:
+        try:
+            p = safe_int(it.get("price"))
+            link = str(it.get("link") or "")
+            if p <= 0 or not link.startswith("http") or it.get("via_proxy"):
+                continue
+            tn = _wl_norm(str(it.get("title") or ""))
+            clean = link.split("?")[0].rstrip("/").lower()
+            if clean in seen_links:
+                continue
+            for w in wl:
+                if not _wl_match(w, tn):
+                    continue
+                WATCH_DIAG["matched_" + str(w.get("id", "w"))] += 1
+                mn, mx = safe_int(w.get("min")), safe_int(w.get("max"))
+                if (mn and p < mn) or (mx and p > mx):
+                    continue
+                hs = {}
+                if safe_int(w.get("drop_pct")) > 0:
+                    hs = record_and_analyze_history(history, state, rules, hashlib.md5(clean.encode()).hexdigest()[:16], clean, p, now, allow_write=False)
+                    med, od = safe_int(hs.get("median_30d")), safe_int(hs.get("obs_days_30d"))
+                    if med <= 0 or od < 3 or p > med * (1 - safe_int(w.get("drop_pct")) / 100.0):
+                        continue
+                wh = "w" + hashlib.md5(clean.encode()).hexdigest()[:15]
+                prev = state.get(wh)
+                if prev and p >= safe_int(prev.get("price")) * REALERT_MIN_EXTRA_DROP_RATIO:
+                    WATCH_DIAG["recently_alerted"] += 1
+                    continue
+                if state.get(wh[1:] + "x") or state.get(hashlib.md5(clean.encode()).hexdigest()[:16]):
+                    WATCH_DIAG["already_sent_as_deal"] += 1
+                    continue
+                score = (p / mx) if mx else 0.5
+                cands.append((score, it, {"w": w, "wh": wh, "clean": clean, "hs": hs}))
+                seen_links.add(clean)
+                break
+        except Exception:
+            continue
+    cands.sort(key=lambda x: x[0])
+    sent = 0
+    for _s, it, meta in cands[:12]:
+        if sent >= WATCH_MAX_PER_RUN:
+            break
+        w = meta["w"]
+        probe = dict(it)
+        probe["clean_link"] = meta["clean"]
+        own_p, _old = recheck_own_prices(probe)
+        if own_p <= 0:
+            WATCH_DIAG["own_page_unreachable"] += 1
+            continue
+        mx = safe_int(w.get("max"))
+        if own_p > safe_int(it["price"]) * 1.03 or (mx and own_p > mx):
+            WATCH_DIAG["price_changed_on_page"] += 1
+            continue
+        price = own_p
+        hs = meta["hs"]
+        lines = [f"🎯 <b>قائمة المتابعة — {htmllib.escape(str(it.get('store', '')))}</b>",
+                 f"📦 {htmllib.escape(str(it['title']))}",
+                 f"💰 السعر الآن (مؤكد من صفحة المتجر): <b>{price:,} ج.م</b>"]
+        if mx:
+            lines.append(f"📏 تحت حدك: {mx:,} ج.م")
+        if hs and safe_int(hs.get("median_30d")) > price:
+            lines.append(f"📉 وسيط آخر 30 يوم ({safe_int(hs.get('obs_days_30d'))} أيام رصد): {safe_int(hs.get('median_30d')):,} ج.م (نزل {round((safe_int(hs['median_30d']) - price) * 100 / safe_int(hs['median_30d']))}%)")
+        lines.append("⚠️ <i>تنبيه سعر لمنتج تتابعه، لم نقارنه بمتاجر أخرى. راجع المواصفات قبل الشراء.</i>")
+        lines.append(f"🔗 {sanitize_url(it['link'])}")
+        msg_id = send_telegram_deal("\n".join(lines), meta["wh"])
+        if msg_id is not None:
+            state[meta["wh"]] = {"price": price, "ts": now, "title": it["title"], "brand": it.get("brand", ""), "category": it.get("category", "GEN"),
+                                 "variant_key": "", "store": it.get("store", ""), "link": meta["clean"], "url": it["link"].split("?")[0].rstrip("/"),
+                                 "message_id": msg_id, "auto_rewarded": False, "rated_by": [], "via": "watch"}
+            sent += 1
+            WATCH_DIAG["sent_" + str(w.get("id", "w"))] += 1
+            save_json(STATE_FILE, state)
+            time.sleep(1.1)
+    if WATCH_DIAG:
+        log(f"🎯 قائمة المتابعة: {dict(WATCH_DIAG)}")
+    return sent
+
+
 def main() -> None:
     t0 = time.time()
     now = int(t0)
@@ -4567,6 +4686,11 @@ def main() -> None:
 
         for it in final_verified:   # V50.3: ما لم يُرسل فوراً يُرسل هنا بالترتيب القديم (الأفضل أولاً)
             _emit_deal(it)
+        try:
+            _wn = _watchlist_run(all_raw_items, history, state, rules, now)
+            total_sent += _wn
+        except Exception as _we:
+            log(f"⚠ قائمة المتابعة: {type(_we).__name__}")
 
         # حفظ وسيط فور انتهاء الإرسال حتى لا تضيع حالة التكرار لو قُتلت الجولة لاحقاً
         save_json(STATE_FILE, state)

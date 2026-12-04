@@ -140,6 +140,8 @@ def build_site_data(state: dict, history: dict, market_index: dict, possible: Di
         ts = int(v.get("ts") or 0)
         if ts < cutoff or not v.get("link") or not v.get("price"):
             continue
+        if v.get("via") == "watch":
+            continue   # V50.5: قائمة المتابعة شخصية، لا تظهر في الموقع العلني
         disp_link = _display_link(v)
         if not disp_link.startswith("http"):
             continue
