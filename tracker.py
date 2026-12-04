@@ -2160,9 +2160,12 @@ def _browser_page():
         from playwright.sync_api import sync_playwright
         pw = sync_playwright().start()
         ctx = None
-        for ch in ("chrome", "msedge"):
+        _brave = [os.path.join(os.environ.get("LOCALAPPDATA", ""), "BraveSoftware", "Brave-Browser", "Application", "brave.exe"),
+                  r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe",
+                  r"C:\Program Files (x86)\BraveSoftware\Brave-Browser\Application\brave.exe"]
+        for kw in [{"channel": "chrome"}, {"channel": "msedge"}] + [{"executable_path": b} for b in _brave if os.path.exists(b)]:
             try:
-                ctx = pw.chromium.launch_persistent_context(os.path.join(DATA_DIR, "browser_profile"), channel=ch, headless=False, locale="ar-EG")
+                ctx = pw.chromium.launch_persistent_context(os.path.join(DATA_DIR, "browser_profile"), headless=False, locale="ar-EG", **kw)
                 break
             except Exception:
                 continue

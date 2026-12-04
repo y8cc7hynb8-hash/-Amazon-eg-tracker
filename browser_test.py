@@ -26,14 +26,18 @@ def count_products(page, kind: str) -> int:
 def main():
     with sync_playwright() as p:
         browser = None
-        for ch in ("chrome", "msedge"):
+        brave = [os.path.join(os.environ.get("LOCALAPPDATA", ""), r"BraveSoftware\Brave-Browser\Application\brave.exe"),
+                 r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe",
+                 r"C:\Program Files (x86)\BraveSoftware\Brave-Browser\Application\brave.exe"]
+        attempts = [{"channel": "chrome"}, {"channel": "msedge"}] + [{"executable_path": b} for b in brave if os.path.exists(b)]
+        for kw in attempts:
             try:
-                browser = p.chromium.launch(channel=ch, headless=bool(os.environ.get("TEST_HEADLESS")))
-                print("browser:", ch); break
+                browser = p.chromium.launch(headless=bool(os.environ.get("TEST_HEADLESS")), **kw)
+                print("browser:", kw.get("channel") or kw.get("executable_path")); break
             except Exception:
                 continue
         if browser is None:
-            print("لم أجد Chrome ولا Edge"); sys.exit(2)
+            print("لم أجد Chrome ولا Edge ولا Brave"); sys.exit(2)
         ctx = browser.new_context(locale="ar-EG")
         for name, url, kind in TESTS:
             page = ctx.new_page(); hit = False
