@@ -4204,6 +4204,10 @@ def main() -> None:
     now = int(t0)
 
     if SAT:
+        _sf = os.environ.get("STOP_FILE", os.path.join("..", "stop"))
+        if os.path.exists(_sf):   # V50.9: ملف إيقاف نظيف: لا مسح جديد
+            log("⏹ ملف الإيقاف موجود، لا مسح جديد")
+            sys.exit(0)
         _sat_single_instance()
         _sat_prepare()
     _ark_oracle_load()
