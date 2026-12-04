@@ -2145,8 +2145,83 @@ ARK_PAUSE = {"until": 0.0}   # V46.9: إيقاف مخزَّن بين المسح�
 ARK_HDR = {"User-Agent": "Mozilla/5.0", "Accept": "application/json"}
 
 
+# V50.1: جلب بمتصفح حقيقي (Chrome/Edge) على اللابتوب فقط، مُعطَّل افتراضياً (BROWSER_FETCH=1 + LOCAL_ROLE=satellite).
+# لا حلّ للتحديات ولا التفاف: إن لم يزُل تحدي Cloudflare من نفسه خلال 30 ثانية يُترك غير معروف (يُحسب كإيقاف).
+BROWSER_FETCH = SAT and os.environ.get("BROWSER_FETCH", "").strip() == "1"
+_BROWSER = {"pw": None, "ctx": None, "page": None, "failed": False}
+
+
+def _browser_page():
+    if _BROWSER["failed"]:
+        return None
+    if _BROWSER["page"] is not None:
+        return _BROWSER["page"]
+    try:
+        from playwright.sync_api import sync_playwright
+        pw = sync_playwright().start()
+        ctx = None
+        for ch in ("chrome", "msedge"):
+            try:
+                ctx = pw.chromium.launch_persistent_context(os.path.join(DATA_DIR, "browser_profile"), channel=ch, headless=False, locale="ar-EG")
+                break
+            except Exception:
+                continue
+        if ctx is None:
+            _BROWSER["failed"] = True
+            return None
+        _BROWSER.update(pw=pw, ctx=ctx, page=ctx.new_page())
+        return _BROWSER["page"]
+    except Exception:
+        _BROWSER["failed"] = True
+        return None
+
+
+def _browser_challenge(title: str) -> bool:
+    t = (title or "").lower()
+    return "لحظة" in t or "just a moment" in t or "attention required" in t or "access denied" in t
+
+
+def _browser_get_json(url: str) -> Optional[dict]:
+    """يفتح صفحة الموقع الرئيسية في المتصفح ثم يقرأ نفس المصدر عبر fetch داخل الصفحة (نفس الأصل). None = غير معروف."""
+    page = _browser_page()
+    if page is None:
+        ARK_DISC_DIAG["browser_unavailable"] += 1
+        return None
+    try:
+        from urllib.parse import urlparse
+        origin = "{u.scheme}://{u.netloc}/".format(u=urlparse(url))
+        if not page.url.startswith(origin):
+            page.goto(origin, wait_until="domcontentloaded", timeout=45000)
+        t0 = time.time()
+        while time.time() - t0 < 30 and _browser_challenge(page.title()):
+            time.sleep(2)
+        if _browser_challenge(page.title()):
+            ARK_DISC_DIAG["browser_challenge_not_cleared"] += 1
+            return None
+        data = page.evaluate("(u) => fetch(u).then(r => r.ok ? r.json() : null).catch(() => null)", url)
+        ARK_DISC_DIAG["browser_ok" if data else "browser_empty"] += 1
+        return data or None
+    except Exception as _be:
+        ARK_DISC_DIAG["browser_exc_" + type(_be).__name__] += 1
+        return None
+
+
 def _ark_get_json(url: str) -> Optional[dict]:
     """طلب JSON من «أرخص فين» بخنق وإعادة محاولة عند 429. يرجع None عند أي فشل (= غير معروف، وليس «لا يوجد أرخص»)."""
+    if BROWSER_FETCH:
+        with _ARK_NET_LOCK:
+            if ARK_PAUSE["until"] > time.time():
+                ARK_DISC_DIAG["paused_skip"] += 1
+                return None
+            gap = ARK_MIN_GAP - (time.time() - _ARK_LAST_CALL[0])
+            if gap > 0:
+                time.sleep(gap)
+            _ARK_LAST_CALL[0] = time.time()
+            data_b = _browser_get_json(url)
+            if data_b is None and ARK_DISC_DIAG.get("browser_challenge_not_cleared", 0) >= 2 and not ARK_DISC_DIAG.get("browser_ok", 0):
+                ARK_PAUSE["until"] = time.time() + ARK_PAUSE_HOURS * 3600
+                ARK_DISC_DIAG["paused_after_browser_challenge"] += 1
+            return data_b
     for attempt in range(3):
         with _ARK_NET_LOCK:
             if ARK_PAUSE["until"] > time.time():
