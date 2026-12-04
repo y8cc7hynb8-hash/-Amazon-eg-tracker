@@ -61,9 +61,14 @@ def site_cat(title: str, cat: str) -> str:
 
 
 
+def _link_key(link: str) -> str:
+    """مفتاح موحّد للرابط: أحرف صغيرة، بلا بارامترات ولا سلاش أخير. يُستخدم في كل التجميع حتى لا يتكرر المنتج."""
+    return (link or "").lower().split("?")[0].rstrip("/")
+
+
 def _hist_stats(history: Dict[str, Any], link: str, now: int) -> Dict[str, Any]:
     """متوسط/أدنى/أعلى سعر من تاريخنا الخاص (آخر 30 يوم) لنفس الرابط. فارغ إن لم يوجد تاريخ كافٍ."""
-    key = (link or "").lower().split("?")[0].rstrip("/")
+    key = _link_key(link)
     rec = history.get(key) or history.get(link) or {}
     pts = rec.get("pts") if isinstance(rec, dict) else None
     if not pts:
@@ -162,7 +167,15 @@ def build_site_data(state: dict, history: dict, market_index: dict, possible: Di
     deals.sort(key=lambda d: d["ts"], reverse=True)
     deals = deals[:MAX_DEALS]
 
-    poss = sorted((p for p in possible.values() if isinstance(p, dict)), key=lambda p: p.get("drop_pct", 0), reverse=True)[:MAX_POSSIBLE]
+    _pp: Dict[str, dict] = {}
+    for p in sorted((p for p in possible.values() if isinstance(p, dict)), key=lambda p: p.get("drop_pct", 0), reverse=True):
+        k = _link_key(p.get("link"))
+        if not k:
+            continue
+        old = _pp.get(k)
+        if old is None or (not old.get("img") and p.get("img")):
+            _pp[k] = p
+    poss = list(_pp.values())[:MAX_POSSIBLE]
     for p in poss:
         p["cat"] = site_cat(p.get("title", ""), p.get("cat") or "GEN")
         p["hist"] = _hist_stats(history, p.get("link", ""), now)
@@ -203,13 +216,15 @@ def export_site(state: dict, history: dict, market_index: dict, possible: Dict[s
             for q in (json.load(f).get("possible") or []):
                 if isinstance(q, dict) and q.get("link") and now - int(q.get("ts") or 0) < 2 * DAY:
                     q.pop("hist", None)
-                    merged[q["link"].lower()] = q   # مفتاح موحّد بأحرف صغيرة حتى لا يتكرر نفس المنتج بين الجولات
+                    merged[_link_key(q["link"])] = q   # مفتاح موحّد (بلا ?query ولا سلاش أخير) حتى لا يتكرر نفس المنتج بين الجولات
     except Exception:
         pass
-    merged.update({str(k).lower(): v for k, v in possible.items()})
+    for k, v in possible.items():
+        if isinstance(v, dict):
+            merged[_link_key(v.get("link") or str(k))] = v
     # لا تعرض «محتمل» لعرض أُرسل ومتحقق منه بالفعل
-    sent_links = {str(v.get("link", "")).lower() for v in state.values() if isinstance(v, dict)}
-    merged = {k: q for k, q in merged.items() if str(q.get("link", "")).lower() not in sent_links}
+    sent_links = {_link_key(v.get("link")) for v in state.values() if isinstance(v, dict)}
+    merged = {k: q for k, q in merged.items() if _link_key(q.get("link")) not in sent_links}
     data = build_site_data(state, history, market_index, merged, now)
     os.makedirs(SITE_DIR, exist_ok=True)
     tmp = SITE_DATA + ".tmp"
