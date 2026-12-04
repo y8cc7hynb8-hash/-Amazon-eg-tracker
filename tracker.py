@@ -73,7 +73,16 @@ MAX_WORKERS = 10
 VERIFY_WORKERS = 5
 MAX_LIVE_VERIFICATIONS = 55
 
-DATA_DIR = "data" if os.path.isdir("data") else "."
+# V50: وضع «القمر الصناعي» للابتوب المنزلي — يعمل بجانب GitHub Actions دون أن يمس ملفاته المشتركة
+LOCAL_ROLE = os.environ.get("LOCAL_ROLE", "").strip().lower()
+SAT = LOCAL_ROLE == "satellite"
+SAT_BASE_KEYS: Set[str] = set()
+SAT_ONLY_STORES = {"arkdisc"}   # المرحلة 1: اكتشاف أرخص فين فقط (محجوب على السيرفر السحابي)، لا تداخل مع مسح أمازون/نون السحابي
+LOCAL_SENT_FILE = os.path.join("local", "sent_local.json")   # الملف الوحيد الذي يكتبه اللابتوب في المستودع
+CLOUD_DATA_DIR = "data" if os.path.isdir("data") else "."
+DATA_DIR = "local_run" if SAT else CLOUD_DATA_DIR
+if SAT:
+    os.makedirs(DATA_DIR, exist_ok=True)
 STATE_FILE = os.path.join(DATA_DIR, "sent_deals.json")
 HISTORY_FILE = os.path.join(DATA_DIR, "history.json")
 RULES_FILE = os.path.join(DATA_DIR, "learned_rules.json")
@@ -558,7 +567,73 @@ def _is_git_rebase_in_progress() -> bool:
     return os.path.exists(os.path.join(git_dir, "rebase-merge")) or os.path.exists(os.path.join(git_dir, "rebase-apply"))
 
 
+def _sat_prepare() -> None:
+    """V50 (لابتوب فقط): انسخ آخر ملفات السحابة إلى مجلد محلي غير متتبَّع. لا نكتب فوق ملفات السحابة أبدًا."""
+    for fn in ("sent_deals.json", "history.json", "learned_rules.json", "market_index.json"):
+        src = os.path.join(CLOUD_DATA_DIR, fn)
+        if os.path.exists(src):
+            try:
+                shutil.copyfile(src, os.path.join(DATA_DIR, fn))
+            except Exception as e:
+                log(f"⚠ نسخ {fn} فشل: {e}")
+    bf = os.path.join(DATA_DIR, "blocked_stores.json")
+    if not os.path.exists(bf):
+        with open(bf, "w", encoding="utf-8") as f:
+            f.write("{}")
+    # blocked_stores.json محلي بالكامل: إيقاف أرخص فين على السحابة لا يوقفه عند اللابتوب (إنترنت البيت مختلف)
+
+
+def _merge_local_sent(state: dict) -> int:
+    """يضم عروض اللابتوب المرسلة (local/sent_local.json) إلى الذاكرة حتى لا تتكرر من أي طرف."""
+    try:
+        loc = load_json(LOCAL_SENT_FILE)
+    except Exception:
+        return 0
+    n = 0
+    if isinstance(loc, dict):
+        for k, v in loc.items():
+            if isinstance(v, dict) and k not in state:
+                state[k] = v
+                n += 1
+    return n
+
+
+def _commit_satellite(state: dict, base_keys: Set[str]) -> bool:
+    """V50: اللابتوب يدفع ملفًا واحدًا فقط (local/sent_local.json). لا تعارض مع ملفات السحابة."""
+    try:
+        new = {k: v for k, v in state.items() if k not in base_keys and isinstance(v, dict)}
+        if not new:
+            return True
+        os.makedirs("local", exist_ok=True)
+        cur = load_json(LOCAL_SENT_FILE)
+        cur = cur if isinstance(cur, dict) else {}
+        cur.update(new)
+        cutoff = int(time.time()) - 16 * DAY
+        cur = {k: v for k, v in cur.items() if isinstance(v, dict) and safe_int(v.get("ts")) >= cutoff}
+        save_json(LOCAL_SENT_FILE, cur)
+        subprocess.run(["git", "config", "user.name", "deals-radar-laptop"], check=False)
+        subprocess.run(["git", "config", "user.email", "laptop@users.noreply.github.com"], check=False)
+        subprocess.run(["git", "add", "--", LOCAL_SENT_FILE], capture_output=True, check=False)
+        c = subprocess.run(["git", "commit", "-m", "chore: laptop sent list", "--only", "--", LOCAL_SENT_FILE], capture_output=True, text=True, check=False)
+        if c.returncode != 0:
+            return False
+        for _ in range(2):
+            if not _git_sync_with_priority():
+                break
+            if subprocess.run(["git", "push", "origin", "main"], capture_output=True, text=True, check=False).returncode == 0:
+                log("💾 اللابتوب: تم رفع قائمة المرسل local/sent_local.json")
+                return True
+        subprocess.run(["git", "fetch", "origin", "main"], capture_output=True, check=False)
+        subprocess.run(["git", "reset", "--soft", "origin/main"], capture_output=True, check=False)
+        return False
+    except Exception as e:
+        log(f"⚠ خطأ رفع اللابتوب: {e}")
+        return False
+
+
 def commit_state(state: dict, history: dict, rules: dict, market_index: dict) -> bool:
+    if SAT:
+        return _commit_satellite(state, SAT_BASE_KEYS)
     try:   # V49.0: موقع العروض — أي خطأ هنا لا يمس البوت
         import site_export
         site_export.export_site(state, history, market_index, SITE_POSSIBLE)
@@ -667,7 +742,7 @@ def send_telegram_deal(message: str, deal_hash: str) -> Optional[int]:
 
 
 def send_telegram_summary(message: str) -> bool:
-    if not BOT_TOKEN or not CHAT_ID:
+    if SAT or not BOT_TOKEN or not CHAT_ID:
         return False
     payload = {
         "chat_id": CHAT_ID,
@@ -3626,7 +3701,13 @@ def main() -> None:
     t0 = time.time()
     now = int(t0)
 
+    if SAT:
+        _sat_prepare()
     state = sanitize_state(load_json(STATE_FILE))
+    _m = _merge_local_sent(state)
+    if SAT:
+        SAT_BASE_KEYS.update(state.keys())
+        log(f"🛰 وضع اللابتوب: أرخص فين فقط | ذاكرة مشتركة {len(state)} (منها {_m} من قائمة اللابتوب)")
     history = sanitize_history(load_json(HISTORY_FILE), now)
     rules = sanitize_rules(load_rules())
     BOT_BACKOFF.update({str(k): safe_float(v) for k, v in (rules.get("fetch_backoff") or {}).items() if safe_float(v) > 0})   # V48.1: تراجع الجلب يستمر بين الجولات
@@ -3647,7 +3728,8 @@ def main() -> None:
     cat_sent_counter: Counter = Counter()
 
     try:
-        process_telegram_feedback(rules, state, now)
+        if not SAT:   # V50: السحابة وحدها تسمع ضغطات 👍/👎 (تيليجرام يرفض مستمعَين)
+            process_telegram_feedback(rules, state, now)
         custom_blocked = {normalize_text(w) for w in rules.get("blocked_keywords", []) if w}
         custom_bigrams = {normalize_text(bg) for bg in rules.get("blocked_bigrams", []) if bg}
         blocked_deals = set(rules.get("blocked_deals", []))
@@ -3686,6 +3768,9 @@ def main() -> None:
                        "urls": [("https://www.carrefouregypt.com/mafegy/ar/search?keyword=" + urllib.parse.quote(k), "GROC", "carr_groc") for k in _carr_kws]})
         stores.append({"id": "arkdisc", "name": "أرخص فين (اكتشاف)", "domain": "https://arkhasfeen.com", "type": "general",
                        "max_deals": 12, "urls": []})
+        if SAT:
+            stores = [s_ for s_ in stores if s_["id"] in SAT_ONLY_STORES]
+            BOT_BACKOFF.clear()
         all_raw_items: List[dict] = []
         store_diag = {
             st["id"]: {
