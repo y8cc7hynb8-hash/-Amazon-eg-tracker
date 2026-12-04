@@ -66,6 +66,7 @@ MAX_DEALS_NOON = 12
 MAX_DEALS_JUMIA = 10
 MAX_DEALS_OTHER = int(os.environ.get("MAX_DEALS_PER_STORE", 7))
 MAX_TOTAL_SENT_PER_RUN = 30
+INSTANT_ALERTS = os.environ.get("INSTANT_ALERTS", "1").strip() != "0"   # V50.3: إرسال كل صفقة فور التحقق
 
 REALERT_DAYS = 14
 REALERT_MIN_EXTRA_DROP_RATIO = 0.90
@@ -4150,193 +4151,32 @@ def main() -> None:
             live_p, live_st, live_link, google_p, key_matched, ark_p, ark_st = live_verify_candidate(c)
             return own_p, own_old_p, live_p, live_st, live_link, google_p, key_matched, ark_p, ark_st
 
-        final_verified: List[dict] = []
-        with concurrent.futures.ThreadPoolExecutor(max_workers=VERIFY_WORKERS) as v_exec:
-            future_to_cand = {v_exec.submit(_full_verify, c): c for c in to_verify}
-            for fut in concurrent.futures.as_completed(future_to_cand):
-                cand = future_to_cand[fut]
-                sid = cand["sid"]
-                diag = store_diag[sid]
-                try:
-                    own_p, own_old_p, live_p, live_st, live_link, google_p, key_matched, ark_p, ark_st = fut.result()
-                except Exception:
-                    own_p, own_old_p, live_p, live_st, live_link, google_p, key_matched, ark_p, ark_st = 0, 0, 0, "", "", 0, False, 0, ""
-
-                # 1) صفحة المنتج نفسها هي الحكم الأخير على السعر
-                if own_p <= 0:
-                    if not (cand.get("canonical_seller") in ("amazon", "noon") and cand.get("exact_model")):
-                        diag["reject_reasons"]["fb_n/a_not_amazon_noon_exact"] += 1
-                    else:
-                        _mine_ark = safe_int((cand.get("ark_disc") or {}).get("mine")) or _ark_own_offer_price(cand)
-                        _mine = _mine_ark or _lowqta_own_price(cand)   # V48.1: بديل «لقطة» عند غياب أرخص فين
-                        if _mine <= 0:
-                            diag["reject_reasons"]["fb_n/a_no_store_offer_on_ark"] += 1
-                        elif abs(_mine - cand["price"]) > cand["price"] * 0.02:
-                            diag["reject_reasons"]["fb_n/a_price_gap_over_2pct"] += 1
-                        else:
-                            own_p = _mine
-                            if _mine_ark:
-                                cand["price_via_ark_only"] = True
-                                diag["reject_reasons"]["ark_price_fallback_used"] += 1
-                            else:
-                                cand["price_via_lowqta"] = True
-                                diag["reject_reasons"]["lowqta_price_fallback_used"] += 1
-                if own_p <= 0 and cand.get("canonical_seller") in ("amazon", "noon") and not cand.get("ark_disc"):
-                    # موافقة المستخدم (28 نوفمبر): أمازون/نون فقط، وفقط حين تُحجب صفحة المنتج، وبعد إثبات مستقل حقيقي:
-                    # أرخص من نفس الموديل في متجر آخر بـ7%+ أو هبوط عن تاريخه الخاص (3+ أيام). السعر من صفحة القائمة (قبل دقائق).
-                    _dt = cand.get("deal_type", "")
-                    if len(str(cand.get("title", "")).split()) < 3:
-                        diag["reject_reasons"]["listing_fb_title_too_short"] += 1
-                    elif _dt.startswith("أرخص من المنافسين") or _dt.startswith("هبوط تاريخي صامت موثق"):
-                        own_p = cand["price"]
-                        cand["price_via_listing"] = True
-                        diag["reject_reasons"]["listing_price_fallback_used"] += 1
-                if own_p <= 0:
-                    diag["reject_reasons"]["own_page_unreachable"] += 1
-                    continue
-                if own_p >= cand["price"] * 1.03:
-                    diag["reject_reasons"]["price_increased_since_scan"] += 1
-                    continue
-                if own_p <= cand["price"] * 0.97:
-                    cand["price"] = own_p
-                    if cand.get("ref_price", 0) > own_p:
-                        cand["saving_pct"] = round((cand["ref_price"] - own_p) / cand["ref_price"] * 100)
-
-                # فحص سعر جوجل: لو وُجد سعر أرخص في جوجل -> رفض فوري
-                # للإلكترونيات ذات الموديل الدقيق: أي سعر أرخص فعلياً (>0.3%) يُسقط الصفقة — معيار المستخدم: الأرخص موثقاً فقط
-                g_thr = 0.997 if ((cand.get("exact_model") and cand.get("category", "") in STRICT_MATCH_CATS) or cand.get("price_via_listing") or cand.get("price_via_ark_only") or cand.get("price_via_lowqta")) else 0.96
-                if google_p > 0 and google_p <= cand["price"] * g_thr:
-                    google_caught_this_run += 1
-                    diag["reject_reasons"]["cheaper_on_google"] += 1
-                    rules["stats"]["google_cheaper_caught"] = safe_int(rules["stats"].get("google_cheaper_caught")) + 1
-                    continue
-
-                # فحص «أرخص فين»: سعر أرخص موثوق لنفس الموديل في أي محل يغطيه المجمّع -> رفض فوري
-                if ark_p < 0:
-                    # فشل استعلام أرخص فين = غير معروف: لا نرسل، ونعيد المحاولة في الجولة التالية
-                    diag["reject_reasons"]["arkhasfeen_unknown_deferred"] += 1
-                    continue
-                if cand.get("ark_disc"):
-                    _ad = cand["ark_disc"]
-                    if live_p > 0 and live_p <= cand["price"] * 1.05:
-                        diag["reject_reasons"]["caught_cheaper_on_competitor_live"] += 1
-                        continue
-                    if not cand.get("page_has_model"):
-                        diag["reject_reasons"]["ark_disc_page_model_mismatch"] += 1
-                        continue
-                    if own_p <= cand["price"] * 1.03 and _ad["next"] >= cand["price"] * 1.07 and _ad["typical"] >= cand["price"] * 1.08:
-                        gap_pct = round((_ad["next"] - cand["price"]) / _ad["next"] * 100)
-                        cand["ref_price"] = _ad["next"]
-                        cand["saving_pct"] = gap_pct
-                        cand["live_verified"] = True
-                        cand["conf_score"] = min(95, 80 + min(15, gap_pct))
-                        live_verified_wins += 1
-                        diag["accepted"] += 1
-                        final_verified.append(cand)
-                    else:
-                        diag["reject_reasons"]["ark_disc_not_confirmed"] += 1
-                    continue
-                if ark_p > 0 and ark_p <= cand["price"] * g_thr:
-                    diag["reject_reasons"][f"cheaper_on_arkhasfeen({ark_st})"] += 1
-                    rules["stats"]["arkhas_cheaper_caught"] = safe_int(rules["stats"].get("arkhas_cheaper_caught")) + 1
-                    continue
-
-                if live_p > 0 and live_st:
-                    if cand["exact_model"] and cand.get("variant_key"):
-                        market_index.setdefault(cand["variant_key"], {})[live_st] = [live_p, now, live_link]
-
-                    if live_p <= cand["price"] * 1.05:
-                        fake_caught_this_run += 1
-                        diag["reject_reasons"]["caught_cheaper_on_competitor_live"] += 1
-                        rules["stats"]["fake_caught_live"] = safe_int(rules["stats"].get("fake_caught_live")) + 1
-                        my_canon = cand.get("canonical_seller", "")
-                        if my_canon and cand["old"] > cand["price"]:
-                            store_modifiers[my_canon] = min(10, store_modifiers.get(my_canon, 0) + 1)
-                        continue
-
-                    if live_p >= cand["price"] * 1.07 and key_matched:
-                        gap_pct = round((live_p - cand["price"]) / live_p * 100)
-                        cand["deal_type"] = "أرخص من المنافسين (تحقق مباشر)"
-                        cand["ref_price"] = live_p
-                        cand["saving_pct"] = gap_pct
-                        cand["lowest_other"] = live_p
-                        cand["comp_store_id"] = live_st
-                        cand["live_verified"] = True
-                        cand["conf_score"] = min(99, max(cand["conf_score"], 80 + min(18, gap_pct)))
-                        live_verified_wins += 1
-                        if cand.get("kw"):
-                            kw_scores[cand["kw"]] = min(100, kw_scores.get(cand["kw"], 0) + 2)
-                        diag["accepted"] += 1
-                        final_verified.append(cand)
-                        continue
-
-                # القبول بدون منافس مباشر مسموح فقط للتاريخ القوي أو متوسط السوق القوي (وليس لخصم مشطوب غير مثبت)
-                if "يشترط إثبات مباشر" not in cand["deal_type"]:
-                    diag["accepted"] += 1
-                    final_verified.append(cand)
-                else:
-                    # خصم مشطوب: يُقبل فقط إذا أكدت صفحة المتجر الحية السعر الحالي والسعر المشطوب معاً
-                    if own_old_p >= cand["price"] * 1.10 and own_old_p >= safe_int(cand.get("old")) * 0.85:
-                        disc_live = round((own_old_p - cand["price"]) / own_old_p * 100)
-                        if disc_live <= MAX_REALISTIC_DISC:
-                            cand["deal_type"] = "خصم موثق من صفحة المتجر (تحقق مباشر)"
-                            cand["ref_price"] = own_old_p
-                            cand["saving_pct"] = disc_live
-                            cand["live_verified"] = True
-                            cand["conf_score"] = min(cand["conf_score"], 75)
-                            diag["accepted"] += 1
-                            final_verified.append(cand)
-                            continue
-                    diag["reject_reasons"]["unverified_discount_rejected"] += 1
-
-        fail_counts = rules.setdefault("store_fail_counts", {})
-        for st in stores:
-            sid_f = st["id"]
-            d_f = store_diag[sid_f]
-            if d_f["opened"] and d_f["unique"] > 0:
-                fail_counts[sid_f] = 0
-                blocked_stores.pop(sid_f, None)
-            else:
-                fail_counts[sid_f] = safe_int(fail_counts.get(sid_f)) + 1
-                if fail_counts[sid_f] >= 5 and sid_f not in blocked_stores:
-                    blocked_stores[sid_f] = now + STORE_COOLDOWN
-                    log(f"🚫 {st['name']}: فشل {fail_counts[sid_f]} جولات متتالية — إيقاف مؤقت {STORE_COOLDOWN // 3600} ساعات")
-
-        for st in stores:
-            d = store_diag[st["id"]]
-            top_r = ", ".join(f"{k}:{v}" for k, v in d["reject_reasons"].most_common(4)) or "لا يوجد"
-            log(f"📋 تشخيص [{st['name']}]: فريد={d['unique']} | موديل={d['exact_models']} | مقارن={d['cross_matched']} | مقبول={d['accepted']} | استبعاد=({top_r})")
-
-        final_verified.sort(
-            key=lambda x: (
-                x["live_verified"],
-                x["conf_score"],
-                x["saving_pct"]
-            ),
-            reverse=True
-        )
-
+        _emitted: Set[str] = set()
         store_sent_counts: Counter = Counter()
         cat_sent_limits: Counter = Counter()
         sent_variant_in_run: Set[str] = set()
 
-        for it in final_verified:
+        def _emit_deal(it: dict) -> None:
+            nonlocal total_sent
+            if it.get("deal_hash") in _emitted:
+                return
+            _emitted.add(it.get("deal_hash"))
             if total_sent >= MAX_TOTAL_SENT_PER_RUN:
-                break
+                return
 
             sid = it["sid"]
             st_obj = next((s for s in stores if s["id"] == sid), None)
             max_st = st_obj["max_deals"] if st_obj else MAX_DEALS_OTHER
             if store_sent_counts[sid] >= max_st:
-                continue
+                return
 
             item_cat = it.get("category", "GEN")
             if cat_sent_limits[item_cat] >= 6:
-                continue
+                return
 
             vk = it.get("variant_key", "")
             if it["exact_model"] and vk in sent_variant_in_run:
-                continue
+                return
 
             saving = it["ref_price"] - it["price"]
             dtype = it["deal_type"]
@@ -4434,9 +4274,188 @@ def main() -> None:
                 cat_sent_counter[cat_badge] += 1
                 CAT_DIAG[f"{item_cat}|sent"] += 1
                 total_sent += 1
-                if total_sent % 5 == 0:
+                if INSTANT_ALERTS or total_sent % 5 == 0:
                     save_json(STATE_FILE, state)
                 time.sleep(1.1)
+
+        final_verified: List[dict] = []
+
+        def _accept(c: dict) -> None:
+            final_verified.append(c)
+            if INSTANT_ALERTS:   # V50.3: تنبيه فوري عند اكتمال التحقق (نفس شروط القبول، تغيير توقيت فقط)
+                try:
+                    _emit_deal(c)
+                except Exception as _ie:
+                    log(f"⚠ إرسال فوري فشل ({type(_ie).__name__})، سيُعاد في نهاية الجولة")
+                    _emitted.discard(c.get("deal_hash"))
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=VERIFY_WORKERS) as v_exec:
+            future_to_cand = {v_exec.submit(_full_verify, c): c for c in to_verify}
+            for fut in concurrent.futures.as_completed(future_to_cand):
+                cand = future_to_cand[fut]
+                sid = cand["sid"]
+                diag = store_diag[sid]
+                try:
+                    own_p, own_old_p, live_p, live_st, live_link, google_p, key_matched, ark_p, ark_st = fut.result()
+                except Exception:
+                    own_p, own_old_p, live_p, live_st, live_link, google_p, key_matched, ark_p, ark_st = 0, 0, 0, "", "", 0, False, 0, ""
+
+                # 1) صفحة المنتج نفسها هي الحكم الأخير على السعر
+                if own_p <= 0:
+                    if not (cand.get("canonical_seller") in ("amazon", "noon") and cand.get("exact_model")):
+                        diag["reject_reasons"]["fb_n/a_not_amazon_noon_exact"] += 1
+                    else:
+                        _mine_ark = safe_int((cand.get("ark_disc") or {}).get("mine")) or _ark_own_offer_price(cand)
+                        _mine = _mine_ark or _lowqta_own_price(cand)   # V48.1: بديل «لقطة» عند غياب أرخص فين
+                        if _mine <= 0:
+                            diag["reject_reasons"]["fb_n/a_no_store_offer_on_ark"] += 1
+                        elif abs(_mine - cand["price"]) > cand["price"] * 0.02:
+                            diag["reject_reasons"]["fb_n/a_price_gap_over_2pct"] += 1
+                        else:
+                            own_p = _mine
+                            if _mine_ark:
+                                cand["price_via_ark_only"] = True
+                                diag["reject_reasons"]["ark_price_fallback_used"] += 1
+                            else:
+                                cand["price_via_lowqta"] = True
+                                diag["reject_reasons"]["lowqta_price_fallback_used"] += 1
+                if own_p <= 0 and cand.get("canonical_seller") in ("amazon", "noon") and not cand.get("ark_disc"):
+                    # موافقة المستخدم (28 نوفمبر): أمازون/نون فقط، وفقط حين تُحجب صفحة المنتج، وبعد إثبات مستقل حقيقي:
+                    # أرخص من نفس الموديل في متجر آخر بـ7%+ أو هبوط عن تاريخه الخاص (3+ أيام). السعر من صفحة القائمة (قبل دقائق).
+                    _dt = cand.get("deal_type", "")
+                    if len(str(cand.get("title", "")).split()) < 3:
+                        diag["reject_reasons"]["listing_fb_title_too_short"] += 1
+                    elif _dt.startswith("أرخص من المنافسين") or _dt.startswith("هبوط تاريخي صامت موثق"):
+                        own_p = cand["price"]
+                        cand["price_via_listing"] = True
+                        diag["reject_reasons"]["listing_price_fallback_used"] += 1
+                if own_p <= 0:
+                    diag["reject_reasons"]["own_page_unreachable"] += 1
+                    continue
+                if own_p >= cand["price"] * 1.03:
+                    diag["reject_reasons"]["price_increased_since_scan"] += 1
+                    continue
+                if own_p <= cand["price"] * 0.97:
+                    cand["price"] = own_p
+                    if cand.get("ref_price", 0) > own_p:
+                        cand["saving_pct"] = round((cand["ref_price"] - own_p) / cand["ref_price"] * 100)
+
+                # فحص سعر جوجل: لو وُجد سعر أرخص في جوجل -> رفض فوري
+                # للإلكترونيات ذات الموديل الدقيق: أي سعر أرخص فعلياً (>0.3%) يُسقط الصفقة — معيار المستخدم: الأرخص موثقاً فقط
+                g_thr = 0.997 if ((cand.get("exact_model") and cand.get("category", "") in STRICT_MATCH_CATS) or cand.get("price_via_listing") or cand.get("price_via_ark_only") or cand.get("price_via_lowqta")) else 0.96
+                if google_p > 0 and google_p <= cand["price"] * g_thr:
+                    google_caught_this_run += 1
+                    diag["reject_reasons"]["cheaper_on_google"] += 1
+                    rules["stats"]["google_cheaper_caught"] = safe_int(rules["stats"].get("google_cheaper_caught")) + 1
+                    continue
+
+                # فحص «أرخص فين»: سعر أرخص موثوق لنفس الموديل في أي محل يغطيه المجمّع -> رفض فوري
+                if ark_p < 0:
+                    # فشل استعلام أرخص فين = غير معروف: لا نرسل، ونعيد المحاولة في الجولة التالية
+                    diag["reject_reasons"]["arkhasfeen_unknown_deferred"] += 1
+                    continue
+                if cand.get("ark_disc"):
+                    _ad = cand["ark_disc"]
+                    if live_p > 0 and live_p <= cand["price"] * 1.05:
+                        diag["reject_reasons"]["caught_cheaper_on_competitor_live"] += 1
+                        continue
+                    if not cand.get("page_has_model"):
+                        diag["reject_reasons"]["ark_disc_page_model_mismatch"] += 1
+                        continue
+                    if own_p <= cand["price"] * 1.03 and _ad["next"] >= cand["price"] * 1.07 and _ad["typical"] >= cand["price"] * 1.08:
+                        gap_pct = round((_ad["next"] - cand["price"]) / _ad["next"] * 100)
+                        cand["ref_price"] = _ad["next"]
+                        cand["saving_pct"] = gap_pct
+                        cand["live_verified"] = True
+                        cand["conf_score"] = min(95, 80 + min(15, gap_pct))
+                        live_verified_wins += 1
+                        diag["accepted"] += 1
+                        _accept(cand)
+                    else:
+                        diag["reject_reasons"]["ark_disc_not_confirmed"] += 1
+                    continue
+                if ark_p > 0 and ark_p <= cand["price"] * g_thr:
+                    diag["reject_reasons"][f"cheaper_on_arkhasfeen({ark_st})"] += 1
+                    rules["stats"]["arkhas_cheaper_caught"] = safe_int(rules["stats"].get("arkhas_cheaper_caught")) + 1
+                    continue
+
+                if live_p > 0 and live_st:
+                    if cand["exact_model"] and cand.get("variant_key"):
+                        market_index.setdefault(cand["variant_key"], {})[live_st] = [live_p, now, live_link]
+
+                    if live_p <= cand["price"] * 1.05:
+                        fake_caught_this_run += 1
+                        diag["reject_reasons"]["caught_cheaper_on_competitor_live"] += 1
+                        rules["stats"]["fake_caught_live"] = safe_int(rules["stats"].get("fake_caught_live")) + 1
+                        my_canon = cand.get("canonical_seller", "")
+                        if my_canon and cand["old"] > cand["price"]:
+                            store_modifiers[my_canon] = min(10, store_modifiers.get(my_canon, 0) + 1)
+                        continue
+
+                    if live_p >= cand["price"] * 1.07 and key_matched:
+                        gap_pct = round((live_p - cand["price"]) / live_p * 100)
+                        cand["deal_type"] = "أرخص من المنافسين (تحقق مباشر)"
+                        cand["ref_price"] = live_p
+                        cand["saving_pct"] = gap_pct
+                        cand["lowest_other"] = live_p
+                        cand["comp_store_id"] = live_st
+                        cand["live_verified"] = True
+                        cand["conf_score"] = min(99, max(cand["conf_score"], 80 + min(18, gap_pct)))
+                        live_verified_wins += 1
+                        if cand.get("kw"):
+                            kw_scores[cand["kw"]] = min(100, kw_scores.get(cand["kw"], 0) + 2)
+                        diag["accepted"] += 1
+                        _accept(cand)
+                        continue
+
+                # القبول بدون منافس مباشر مسموح فقط للتاريخ القوي أو متوسط السوق القوي (وليس لخصم مشطوب غير مثبت)
+                if "يشترط إثبات مباشر" not in cand["deal_type"]:
+                    diag["accepted"] += 1
+                    _accept(cand)
+                else:
+                    # خصم مشطوب: يُقبل فقط إذا أكدت صفحة المتجر الحية السعر الحالي والسعر المشطوب معاً
+                    if own_old_p >= cand["price"] * 1.10 and own_old_p >= safe_int(cand.get("old")) * 0.85:
+                        disc_live = round((own_old_p - cand["price"]) / own_old_p * 100)
+                        if disc_live <= MAX_REALISTIC_DISC:
+                            cand["deal_type"] = "خصم موثق من صفحة المتجر (تحقق مباشر)"
+                            cand["ref_price"] = own_old_p
+                            cand["saving_pct"] = disc_live
+                            cand["live_verified"] = True
+                            cand["conf_score"] = min(cand["conf_score"], 75)
+                            diag["accepted"] += 1
+                            _accept(cand)
+                            continue
+                    diag["reject_reasons"]["unverified_discount_rejected"] += 1
+
+        fail_counts = rules.setdefault("store_fail_counts", {})
+        for st in stores:
+            sid_f = st["id"]
+            d_f = store_diag[sid_f]
+            if d_f["opened"] and d_f["unique"] > 0:
+                fail_counts[sid_f] = 0
+                blocked_stores.pop(sid_f, None)
+            else:
+                fail_counts[sid_f] = safe_int(fail_counts.get(sid_f)) + 1
+                if fail_counts[sid_f] >= 5 and sid_f not in blocked_stores:
+                    blocked_stores[sid_f] = now + STORE_COOLDOWN
+                    log(f"🚫 {st['name']}: فشل {fail_counts[sid_f]} جولات متتالية — إيقاف مؤقت {STORE_COOLDOWN // 3600} ساعات")
+
+        for st in stores:
+            d = store_diag[st["id"]]
+            top_r = ", ".join(f"{k}:{v}" for k, v in d["reject_reasons"].most_common(4)) or "لا يوجد"
+            log(f"📋 تشخيص [{st['name']}]: فريد={d['unique']} | موديل={d['exact_models']} | مقارن={d['cross_matched']} | مقبول={d['accepted']} | استبعاد=({top_r})")
+
+        final_verified.sort(
+            key=lambda x: (
+                x["live_verified"],
+                x["conf_score"],
+                x["saving_pct"]
+            ),
+            reverse=True
+        )
+
+        for it in final_verified:   # V50.3: ما لم يُرسل فوراً يُرسل هنا بالترتيب القديم (الأفضل أولاً)
+            _emit_deal(it)
 
         # حفظ وسيط فور انتهاء الإرسال حتى لا تضيع حالة التكرار لو قُتلت الجولة لاحقاً
         save_json(STATE_FILE, state)
