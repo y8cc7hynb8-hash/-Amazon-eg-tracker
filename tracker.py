@@ -3749,6 +3749,65 @@ def _select_evolving_keywords(pool: List[str], kw_scores: Dict[str, int], count:
     return [kw for _, kw in scored[:count]]
 
 
+# V50.6: قنوات تليجرام العامة كـ«أدلة بحث» فقط (t.me/s/<channel> بلا تسجيل دخول): نأخذ اسم المنتج من المنشور ونبحث عنه في أمازون/نون،
+# فتدخل النتائج خط المعالجة العادي بنفس شروط الإثبات والتحقق. لا يُصدَّق سعر القناة ولا خصمها ولا يُرسل أي شيء بناءً عليها.
+TG_LEAD_CHANNELS = {"amazon": ("OffersEgyptofficial", "amazonegyptoffers", "offersalah", "EgyDiscounts"), "noon": ("NoonEgyptoffers",)}
+TG_LEAD_MAX = {"amazon": 4, "noon": 2}
+TG_LEAD_DIAG: Counter = Counter()
+
+
+def _tg_lead_query(text: str) -> str:
+    first = re.split(r"[\n|]", text.strip())[0]
+    first = re.sub(r"^\s*\d+\s*[.)\-]\s*", "", first)
+    if any(x in first for x in ("اكوادنا", "ماركات مختلف", "كوبون", "تابعنا")):
+        return ""
+    first = re.sub(r"^\s*(?:\d+\.\s*)?(?:عرض\s+(?:علي|على|ع)|خصم\s+(?:علي|على|ع)|تخفيض\s+(?:علي|على))\s+", "", first)
+    first = re.split(r"\s+(?:بسعر|بـ|ب\d|بس\b|حتى|عند)|[⚡🔥✔️💥🔻]|\s-\s", first)[0]
+    first = re.sub(r"[^\w\s.\-/+]", " ", first)
+    words = first.split()[:9]
+    return " ".join(words) if len(words) >= 2 and len(" ".join(words)) >= 8 else ""
+
+
+def _tg_leads(rules: dict) -> Dict[str, List[str]]:
+    out: Dict[str, List[str]] = {"amazon": [], "noon": []}
+    if SAT:
+        return out
+    seen = rules.setdefault("tg_leads_seen", [])
+    seen_set = set(seen)
+    now_ = time.time()
+    for store, chans in TG_LEAD_CHANNELS.items():
+        for ch in chans:
+            if len(out[store]) >= TG_LEAD_MAX[store]:
+                break
+            try:
+                r = requests.get(f"https://t.me/s/{ch}", headers={"User-Agent": "Mozilla/5.0"}, timeout=10)
+                if r.status_code != 200:
+                    TG_LEAD_DIAG[f"http_{r.status_code}"] += 1
+                    continue
+                for blk in re.findall(r'<div class="tgme_widget_message_wrap.*?(?=<div class="tgme_widget_message_wrap|\Z)', r.text, re.S)[-8:]:
+                    pid = (re.search(r'data-post="([^"]+)"', blk) or [None, ""])[1]
+                    tm = re.search(r'<time[^>]*datetime="([^"]+)"', blk)
+                    txt = re.search(r'tgme_widget_message_text[^>]*>(.*?)</div>', blk, re.S)
+                    if not pid or not txt or pid in seen_set:
+                        continue
+                    seen_set.add(pid)
+                    seen.append(pid)
+                    try:
+                        age_h = (now_ - datetime.fromisoformat(tm.group(1)).timestamp()) / 3600 if tm else 99
+                    except Exception:
+                        age_h = 99
+                    if age_h > 12:
+                        continue
+                    q = _tg_lead_query(htmllib.unescape(re.sub(r"<[^>]+>", "\n", re.sub(r"<br\s*/?>", "\n", txt.group(1)))))
+                    if q and q not in out[store] and len(out[store]) < TG_LEAD_MAX[store]:
+                        out[store].append(q)
+                        TG_LEAD_DIAG["leads_" + store] += 1
+            except Exception as _te:
+                TG_LEAD_DIAG["exc_" + type(_te).__name__] += 1
+    rules["tg_leads_seen"] = seen[-400:]
+    return out
+
+
 def build_dynamic_stores(rules: dict) -> List[dict]:
     run_counter = safe_int(rules.get("run_counter")) + 1
     rules["run_counter"] = run_counter
@@ -3790,11 +3849,20 @@ def build_dynamic_stores(rules: dict) -> List[dict]:
             enc_kw = urllib.parse.quote_plus(kw)
             amazon_urls.append((f"https://www.amazon.eg/s?k={enc_kw}&rh=p_n_pct-off-with-tax%3A10-&s={amz_sort}&page=1&language=ar_AE", cat_code, kw))
 
+    try:
+        _leads = _tg_leads(rules)
+    except Exception:
+        _leads = {"amazon": [], "noon": []}
+    for _q in _leads["amazon"]:
+        amazon_urls.append((f"https://www.amazon.eg/s?k={urllib.parse.quote_plus(_q)}&language=ar_AE", "GEN", "tg_lead"))
+
     noon_urls: List[Tuple[str, str, str]] = [
         ("https://www.noon.com/egypt-ar/deals/?limit=50&page=1", "GEN", "noon_deals"),
         ("https://www.noon.com/egypt-ar/deals/?limit=50&page=2", "GEN", "noon_deals"),
         ("https://www.noon.com/egypt-ar/yellow-friday/?limit=50&page=1", "GEN", "noon_yf"),
     ]
+    for _q in _leads["noon"]:
+        noon_urls.append((f"https://www.noon.com/egypt-ar/search/?q={urllib.parse.quote_plus(_q)}&limit=24", "GEN", "tg_lead"))
     noon_cat_bases = [
         ("noon_mob", "https://www.noon.com/egypt-ar/electronics-and-mobiles/mobiles-and-accessories/mobiles-20905/", "MOB"),
         ("noon_lap", "https://www.noon.com/egypt-ar/electronics-and-mobiles/computers-and-accessories/laptops-16014/", "LAP"),
@@ -4044,6 +4112,53 @@ def _watchlist_run(items: List[dict], history: dict, state: dict, rules: dict, n
     if WATCH_DIAG:
         log(f"🎯 قائمة المتابعة: {dict(WATCH_DIAG)}")
     return sent
+
+
+# V50.7: تقرير يومي قصير (سطران) حوالي الساعة 22:00 بتوقيت القاهرة: كم صفقة أُرسلت وكم سلعة رُفضت ولماذا — من stats.json نفسه.
+DAILY_REJECT_LABELS = {
+    "no_real_proof": "بلا إثبات مستقل", "fake_inflated_old_price": "سعر قديم مشكوك", "low_product_rating": "تقييم منخفض",
+    "below_min_price": "أقل من الحد الأدنى للسعر", "recently_sent_14d": "أُرسلت مؤخراً", "recently_sent_variant_14d": "أُرسلت مؤخراً",
+    "competitor_is_cheaper_or_equal": "متجر آخر أرخص أو مساوٍ", "unrealistic_or_inflated_disc": "خصم غير واقعي",
+    "above_own_history_median": "فوق وسيطه التاريخي", "own_page_unreachable": "صفحة المتجر محجوبة (غير مؤكد)",
+    "cheaper_on_google": "أرخص في جوجل", "caught_cheaper_on_competitor_live": "أرخص عند منافس (تحقق مباشر)",
+    "arkhasfeen_unknown_deferred": "أرخص فين غير متاح (مؤجل)", "price_increased_since_scan": "السعر ارتفع",
+}
+DAILY_STORE_AR = {"amazon": "أمازون", "noon": "نون", "carrefour": "كارفور", "arkdisc": "اكتشاف أرخص فين", "cairosales": "كايرو سيلز"}
+
+
+def _daily_report(rules: dict, runs: List[dict], now: int) -> None:
+    if SAT or not BOT_TOKEN:
+        return
+    try:
+        from zoneinfo import ZoneInfo
+        tz = ZoneInfo("Africa/Cairo")
+    except Exception:
+        return
+    nowl = datetime.fromtimestamp(now, tz)
+    today = nowl.strftime("%Y-%m-%d")
+    if nowl.hour < 22 or rules.get("daily_report_date") == today:
+        return
+    day = [r for r in runs if isinstance(r, dict) and datetime.fromtimestamp(safe_int(r.get("ts")), tz).strftime("%Y-%m-%d") == today]
+    if not day:
+        return
+    sent_by: Counter = Counter()
+    rej: Counter = Counter()
+    seen_total = 0
+    for r in day:
+        for sid, d in (r.get("stores") or {}).items():
+            sent_by[sid] += safe_int(d.get("sent"))
+            seen_total += safe_int(d.get("unique")) if d.get("unique") is not None else safe_int(d.get("raw"))
+            for k, v in (d.get("rejects") or {}).items():
+                if k in DAILY_REJECT_LABELS:
+                    rej[DAILY_REJECT_LABELS[k]] += safe_int(v)
+    tot_sent = sum(sent_by.values())
+    parts = [f"{DAILY_STORE_AR.get(s, s)} {n}" for s, n in sent_by.most_common() if n > 0][:5]
+    tot_rej = sum(rej.values())
+    top = " | ".join(f"{k} {round(v * 100 / tot_rej)}%" for k, v in rej.most_common(4)) if tot_rej else "لا يوجد"
+    msg = (f"📅 <b>تقرير اليوم</b>: أُرسلت <b>{tot_sent}</b> صفقة ({' | '.join(parts) if parts else 'لا شيء'}) على {len(day)} جولة.\n"
+           f"🔎 فُحصت نحو {seen_total:,} سلعة (مع التكرار بين الجولات) ورُفضت {tot_rej:,} لعدم استيفاء الشروط، أكبر الأسباب: {top}.")
+    if send_telegram_summary(msg):
+        rules["daily_report_date"] = today
 
 
 def main() -> None:
@@ -4740,13 +4855,17 @@ def main() -> None:
                                   "rejects": dict(d_["reject_reasons"]),
                                   "fetch_fail": dict(FETCH_FAIL.get(sid_, {})),
                                   "backoff_s": round(BOT_BACKOFF.get(sid_, 0), 1)} for sid_, d_ in store_diag.items()},
-                "ark_discovery": dict(ARK_DISC_DIAG), "browser": dict(BROWSER_DIAG), "browser_used": _BROWSER.get("which", ""),
+                "ark_discovery": dict(ARK_DISC_DIAG), "tg_leads": dict(TG_LEAD_DIAG), "browser": dict(BROWSER_DIAG), "browser_used": _BROWSER.get("which", ""),
                 "lowqta": dict(LQ_DIAG),
                 "by_cat": dict(CAT_DIAG),
             })
             if BROWSER_FETCH:
                 log(f"🌐 المتصفح ({_BROWSER.get('which', '')}): {dict(BROWSER_DIAG)} | أرخص فين: { {k: v for k, v in ARK_DISC_DIAG.items() if k.startswith(('browser', 's_', 'deals_'))} }")
             save_json(STATS_FILE, {"runs": _runs[-300:]})
+            try:
+                _daily_report(rules, _runs, now)
+            except Exception as _dre:
+                log(f"⚠ التقرير اليومي: {type(_dre).__name__}")
         except Exception as e:
             log(f"⚠ تعذر حفظ stats.json: {e}")
         _ark_oracle_finish()
