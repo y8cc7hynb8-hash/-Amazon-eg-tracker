@@ -79,7 +79,7 @@ MAX_LIVE_VERIFICATIONS = 55
 LOCAL_ROLE = os.environ.get("LOCAL_ROLE", "").strip().lower()
 SAT = LOCAL_ROLE == "satellite"
 SAT_BASE_KEYS: Set[str] = set()
-SAT_ONLY_STORES = {"arkdisc"} | ({"jumia"} if (os.environ.get("BROWSER_FETCH", "").strip() == "1") else set())   # المرحلة 1: اكتشاف أرخص فين فقط (محجوب على السيرفر السحابي)، لا تداخل مع مسح أمازون/نون السحابي
+SAT_ONLY_STORES = {"arkdisc"} | ({"jumia"} if (os.environ.get("BROWSER_FETCH", "").strip() == "1") else set()) | ({"amazon"} if (os.environ.get("AMZ_LAPTOP", "").strip() == "1") else set())   # المرحلة 1: اكتشاف أرخص فين فقط (محجوب على السيرفر السحابي)، لا تداخل مع مسح أمازون/نون السحابي
 LOCAL_SENT_FILE = os.path.join("local", "sent_local.json")   # الملف الوحيد الذي يكتبه اللابتوب في المستودع
 CLOUD_DATA_DIR = "data" if os.path.isdir("data") else "."
 DATA_DIR = "local_run" if SAT else CLOUD_DATA_DIR
@@ -1562,6 +1562,23 @@ def smart_fetch(url: str, store_id: str, is_amazon: bool = False, fast_mode: boo
             if _gap > 0:
                 time.sleep(_gap + random.uniform(0, 1.5))
             _AMZ_LAST[0] = time.time()
+        if AMZ_LAPTOP and store_id == "amazon":
+            if not _amz_laptop_ready():
+                return "", False
+            time.sleep(random.uniform(*AMZ_LAPTOP_GAP))
+            _h = _browser_get_html(url)
+            _AMZ_LAPTOP_PAGES[0] += 1
+            if _h and not is_blocked_page(_h, 200, is_amazon=True, store_id="amazon"):
+                _bo_ok(store_id)
+                FETCH_FAIL[store_id]["browser_ok"] += 1
+                return _h, False
+            if _h:
+                FETCH_FAIL[store_id]["browser_wall"] += 1
+                _amz_laptop_wall("صفحة حجب/تحدٍّ")
+            else:
+                FETCH_FAIL[store_id]["browser_none"] += 1
+            return "", False
+
         if BROWSER_FETCH and store_id == "jumia":
             time.sleep(random.uniform(2.5, 4.5))   # وتيرة بطيئة ومحترمة
             _h = _browser_get_html(url)
@@ -1610,6 +1627,8 @@ def smart_fetch(url: str, store_id: str, is_amazon: bool = False, fast_mode: boo
                             return "", False   # صفحة غير موجودة فعلاً، لا داعي لمزيد من الطلبات
                     else:
                         _bo_hit(store_id)
+                        if is_amazon and r.status_code == 503:
+                            break   # V51.0: 503 = خنق على مستوى الـIP، تغيير البصمة لا يفيد ويضاعف الطلبات
                 except Exception as _e:
                     FETCH_FAIL[store_id]["cffi_exc_" + type(_e).__name__] += 1
 
@@ -1636,11 +1655,14 @@ def smart_fetch(url: str, store_id: str, is_amazon: bool = False, fast_mode: boo
         sep_cb = "&" if "?" in url else "?"
         fresh_url = f"{url}{sep_cb}_cb={int(time.time() // 300)}"
         enc = urllib.parse.quote(fresh_url, safe="")
-        proxies = [
-            ("CodeTabs", f"https://api.codetabs.com/v1/proxy?quest={enc}"),
-            ("AllOrigins-Raw", f"https://api.allorigins.win/raw?url={enc}"),
-            ("JinaReader-HTML", f"https://r.jina.ai/{fresh_url}")
-        ]
+        if is_amazon:   # V51.0: CodeTabs وAllOrigins صارا يردان بجسم فارغ/15 بايت لأمازون (ميتان) — لا نضيّع طلبات
+            proxies = [("JinaReader-HTML", f"https://r.jina.ai/{fresh_url}")]
+        else:
+            proxies = [
+                ("CodeTabs", f"https://api.codetabs.com/v1/proxy?quest={enc}"),
+                ("AllOrigins-Raw", f"https://api.allorigins.win/raw?url={enc}"),
+                ("JinaReader-HTML", f"https://r.jina.ai/{fresh_url}")
+            ]
         for pname, purl in proxies:
             try:
                 h = {"User-Agent": random.choice(UA_LIST), "Accept-Language": AR_LANG, "Cache-Control": "no-cache"}
@@ -2164,6 +2186,47 @@ ARK_HDR = {"User-Agent": "Mozilla/5.0", "Accept": "application/json"}
 # لا حلّ للتحديات ولا التفاف: إن لم يزُل تحدي Cloudflare من نفسه خلال 30 ثانية يُترك غير معروف.
 # النافذة تعمل مصغّرة وخارج الشاشة (BROWSER_HEADLESS=1 لوضع بلا نافذة). متصفح واحد في خيط مخصّص (Playwright لا يقبل تعدد الخيوط).
 BROWSER_FETCH = SAT and os.environ.get("BROWSER_FETCH", "").strip() == "1"
+
+# V51.1 (خامل افتراضياً — يُشغَّل بمفتاح AMZ_LAPTOP=1): أمازون من لابتوب المستخدم عبر متصفحه الحقيقي.
+# قيود ثابتة: وتيرة أبطأ من إنسان، سقف صفحات لكل جولة، وتوقّف تام عند أول تحدٍّ/حجب (بلا إعادة محاولة) لمدة 6 ساعات.
+AMZ_LAPTOP = SAT and BROWSER_FETCH and os.environ.get("AMZ_LAPTOP", "").strip() == "1"
+AMZ_LAPTOP_MAX_PAGES = 14
+AMZ_LAPTOP_LIST_PAGES = 8
+AMZ_LAPTOP_GAP = (45.0, 75.0)
+AMZ_LAPTOP_COOLDOWN_H = 6
+_AMZ_LAPTOP_PAGES = [0]
+_AMZ_LAPTOP_STOP = [0.0]
+
+
+def _amz_laptop_pause_file() -> str:
+    return os.path.join(DATA_DIR, "amz_browser_pause.json")
+
+
+def _amz_laptop_ready() -> bool:
+    if not AMZ_LAPTOP:
+        return False
+    if _AMZ_LAPTOP_STOP[0] > time.time():
+        return False
+    try:
+        d = load_json(_amz_laptop_pause_file())
+        until = safe_int((d or {}).get("until")) if isinstance(d, dict) else 0
+    except Exception:
+        until = 0
+    if until > time.time():
+        return False
+    if _AMZ_LAPTOP_PAGES[0] >= AMZ_LAPTOP_MAX_PAGES:
+        return False
+    return True
+
+
+def _amz_laptop_wall(why: str) -> None:
+    until = int(time.time()) + AMZ_LAPTOP_COOLDOWN_H * 3600
+    _AMZ_LAPTOP_STOP[0] = until
+    try:
+        save_json(_amz_laptop_pause_file(), {"until": until, "why": why, "ts": int(time.time())})
+    except Exception:
+        pass
+    log(f"⛔ أمازون (لابتوب): {why} — توقف {AMZ_LAPTOP_COOLDOWN_H} ساعات، بلا إعادة محاولة")
 BROWSER_HEADLESS = os.environ.get("BROWSER_HEADLESS", "").strip() == "1"
 _BROWSER_Q: "queue.Queue" = queue.Queue()
 _BROWSER = {"thread": None, "failed": False, "which": "", "n_ok": 0}
@@ -3858,6 +3921,9 @@ def build_dynamic_stores(rules: dict) -> List[dict]:
         _leads = {"amazon": [], "noon": []}
     for _q in _leads["amazon"]:
         amazon_urls.append((f"https://www.amazon.eg/s?k={urllib.parse.quote_plus(_q)}&language=ar_AE", "GEN", "tg_lead"))
+
+    if AMZ_LAPTOP:
+        amazon_urls = amazon_urls[:AMZ_LAPTOP_LIST_PAGES]
 
     noon_urls: List[Tuple[str, str, str]] = [
         ("https://www.noon.com/egypt-ar/deals/?limit=50&page=1", "GEN", "noon_deals"),
