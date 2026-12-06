@@ -4123,12 +4123,17 @@ def _watchlist_run(items: List[dict], history: dict, state: dict, rules: dict, n
                 WATCH_DIAG["matched_" + str(w.get("id", "w"))] += 1
                 mn, mx = safe_int(w.get("min")), safe_int(w.get("max"))
                 if (mn and p < mn) or (mx and p > mx):
+                    WATCH_DIAG["out_of_price_range"] += 1
                     continue
                 hs = {}
                 if safe_int(w.get("drop_pct")) > 0:
                     hs = record_and_analyze_history(history, state, rules, hashlib.md5(clean.encode()).hexdigest()[:16], clean, p, now, allow_write=False)
                     med, od = safe_int(hs.get("median_30d")), safe_int(hs.get("obs_days_30d"))
-                    if med <= 0 or od < 3 or p > med * (1 - safe_int(w.get("drop_pct")) / 100.0):
+                    if med <= 0 or od < 3:
+                        WATCH_DIAG["no_history_yet"] += 1
+                        continue
+                    if p > med * (1 - safe_int(w.get("drop_pct")) / 100.0):
+                        WATCH_DIAG["drop_too_small"] += 1
                         continue
                 wh = "w" + hashlib.md5(clean.encode()).hexdigest()[:15]
                 prev = state.get(wh)
