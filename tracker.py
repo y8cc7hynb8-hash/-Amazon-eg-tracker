@@ -4101,6 +4101,8 @@ def _watchlist_run(items: List[dict], history: dict, state: dict, rules: dict, n
     if SAT:
         return 0
     wl = _wl_load()
+    WATCH_DIAG["configured"] = len(wl)   # V51.2: يظهر في stats.json للتأكد أن السرّ محمَّل والمنطق يعمل
+    WATCH_DIAG["scanned"] = len(items)
     if not wl:
         return 0
     cands: List[Tuple[float, dict, dict]] = []
@@ -4964,7 +4966,7 @@ def main() -> None:
                                   "rejects": dict(d_["reject_reasons"]),
                                   "fetch_fail": dict(FETCH_FAIL.get(sid_, {})),
                                   "backoff_s": round(BOT_BACKOFF.get(sid_, 0), 1)} for sid_, d_ in store_diag.items()},
-                "ark_discovery": dict(ARK_DISC_DIAG), "tg_leads": dict(TG_LEAD_DIAG), "ark_oracle": dict(ARK_ORACLE_DIAG), "browser": dict(BROWSER_DIAG), "browser_used": _BROWSER.get("which", ""),
+                "ark_discovery": dict(ARK_DISC_DIAG), "tg_leads": dict(TG_LEAD_DIAG), "ark_oracle": dict(ARK_ORACLE_DIAG), "watch": dict(WATCH_DIAG), "browser": dict(BROWSER_DIAG), "browser_used": _BROWSER.get("which", ""),
                 "lowqta": dict(LQ_DIAG),
                 "by_cat": dict(CAT_DIAG),
             })
