@@ -4235,6 +4235,13 @@ def _daily_report(rules: dict, runs: List[dict], now: int) -> None:
            f"🔎 فُحصت نحو {seen_total:,} سلعة (مع التكرار بين الجولات) ورُفضت {tot_rej:,} لعدم استيفاء الشروط، أكبر الأسباب: {top}.")
     if send_telegram_summary(msg):
         rules["daily_report_date"] = today
+        try:   # V51.4: ثبّت التاريخ فوراً على القرص، وإلا تكرر التقرير في كل جولة بعد 22:00
+            save_rules(rules)
+        except Exception:
+            pass
+        log(f"📅 تقرير اليوم أُرسل ({tot_sent} صفقة، {len(day)} جولة)")
+    else:
+        log("⚠ تقرير اليوم: فشل الإرسال")
 
 
 _LOCK_FH = [None]
