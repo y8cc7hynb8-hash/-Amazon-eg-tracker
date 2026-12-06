@@ -87,8 +87,8 @@ function dealCard(d){
  return'<div class="card">'+img(d.img)+'<div class="b"><p class="t">'+esc(d.title)+'</p><div class="p">'+fmt(d.price)+' ج.م</div>'+sv+histLine(d.hist,d.price)+
  '<div class="m"><span class="tag">'+esc(d.store)+'</span>'+via(d)+'</div><div class="m">'+ago(d.ts)+" "+rt+' · #'+esc(d.id)+'</div><a class="go" href="'+esc(safeUrl(d.link))+'">فتح المنتج</a></div></div>'}
 function possCard(d){
- return'<div class="card">'+img(d.img)+'<div class="b"><p class="t">'+esc(d.title)+'</p><div class="p" style="color:#b25e00">'+fmt(d.price)+' ج.م</div><div class="o">السعر المكتوب قبل الخصم: <s>'+fmt(d.old)+"</s> — خصم ظاهر "+d.drop_pct+"%</div>"+histLine(d.hist,d.price)+
- '<div class="m"><span class="tag">'+esc(d.store)+'</span><span class="tag w">غير متحقق — راجعه يدويًا</span>'+(d.why?'<span class="tag">'+esc(d.why)+'</span>':"")+'</div><div class="m">'+ago(d.ts)+' · #'+esc(d.id)+'</div><a class="go" href="'+esc(safeUrl(d.link))+'">فتح المنتج</a></div></div>'}
+ return'<div class="card">'+img(d.img)+'<div class="b"><p class="t">'+esc(d.title)+'</p><div class="p" style="color:#b25e00">'+fmt(d.price)+' ج.م</div>'+(d.own?'<div class="o"><b>أقل من وسيطه الخاص بـ '+d.own.drop+'%</b> — الوسيط '+fmt(d.own.med)+(d.own.p25?' (المعتاد '+fmt(d.own.p25)+' – '+fmt(d.own.med)+')':'')+' · أقل سعر '+fmt(d.own.min)+' · رصدنا '+d.own.days+' يوم</div>':'')+(d.old>d.price?'<div class="o">السعر المكتوب قبل الخصم: <s>'+fmt(d.old)+"</s> — خصم ظاهر "+d.drop_pct+"%</div>":"")+(d.own?"":histLine(d.hist,d.price))+
+ '<div class="m"><span class="tag">'+esc(d.store)+'</span><span class="tag w">غير متحقق — راجعه يدويًا</span>'+(d.why?'<span class="tag">'+esc(d.why)+'</span>':"")+'</div><div class="m"><b>⏱ السعر من '+ago(d.ts)+'</b> · #'+esc(d.id)+'</div><a class="go" href="'+esc(safeUrl(d.link))+'">فتح المنتج</a></div></div>'}
 function cmpCard(c){
  const best=c.rows[0].price;
  const rows=c.rows.map(r=>'<tr><td>'+esc(STORE_AR[r.store]||r.store)+'</td><td class="'+(r.price===best?"best":"")+'">'+fmt(r.price)+' ج.م</td><td>'+ago(r.ts)+'</td><td><a class="go" href="'+esc(safeUrl(r.link))+'">فتح</a></td></tr>').join("");

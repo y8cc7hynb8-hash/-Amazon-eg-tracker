@@ -14,9 +14,11 @@ SITE_DATA = os.path.join(SITE_DIR, "data.json")
 DEALS_WINDOW_DAYS = 14
 # V51.5: نافذة الحداثة على الموقع (بالساعات). تُغيَّر بمتغير بيئة واحد دون المساس بالمنطق.
 SITE_DEALS_MAX_AGE_H = float(os.environ.get("SITE_DEALS_MAX_AGE_H", "6") or 6)       # قائمة العروض الرئيسية
-SITE_POSSIBLE_MAX_AGE_H = float(os.environ.get("SITE_POSSIBLE_MAX_AGE_H", "12") or 12)   # تبويب «عروض محتملة»
+SITE_POSSIBLE_MAX_AGE_H = float(os.environ.get("SITE_POSSIBLE_MAX_AGE_H", "24") or 24)   # تبويب «عروض محتملة»
 MAX_DEALS = 400
 MAX_POSSIBLE = 1500
+POSSIBLE_OWN_CAP = 300     # V51.8: مجموعة «سعرها أقل من وسيطها التاريخي» تأتي أولاً
+POSSIBLE_TOTAL_CAP = 500
 MAX_COMPARE = 150
 COMPARE_MAX_AGE = 72 * 3600
 
@@ -188,7 +190,11 @@ def build_site_data(state: dict, history: dict, market_index: dict, possible: Di
         if old is None or (not old.get("img") and p.get("img")):
             _pp[k] = p
     _pcut = now - int(SITE_POSSIBLE_MAX_AGE_H * 3600)
-    poss = [p for p in _pp.values() if safe_ts(p.get("ts")) >= _pcut][:MAX_POSSIBLE]
+    _fresh = [p for p in _pp.values() if safe_ts(p.get("ts")) >= _pcut]
+    _own = sorted((p for p in _fresh if isinstance(p.get("own"), dict)), key=lambda p: (-int(p["own"].get("drop") or 0), -int(p["own"].get("days") or 0)))[:POSSIBLE_OWN_CAP]
+    _own_ids = {id(p) for p in _own}
+    _rest = [p for p in _fresh if id(p) not in _own_ids]   # (مرتبة أصلاً بنسبة الخصم المكتوب)
+    poss = (_own + _rest)[:POSSIBLE_TOTAL_CAP]
     for p in poss:
         p["cat"] = site_cat(p.get("title", ""), p.get("cat") or "GEN")
         p["hist"] = _hist_stats(history, p.get("link", ""), now)
@@ -227,7 +233,7 @@ def export_site(state: dict, history: dict, market_index: dict, possible: Dict[s
     try:   # عروض «محتملة» من الجولات السابقة تبقى 48 ساعة (الجولة الواحدة قد تكون محجوبة)
         with open(SITE_DATA, encoding="utf-8") as f:
             for q in (json.load(f).get("possible") or []):
-                if isinstance(q, dict) and q.get("link") and now - int(q.get("ts") or 0) < 2 * DAY:
+                if isinstance(q, dict) and q.get("link") and now - int(q.get("ts") or 0) < int(SITE_POSSIBLE_MAX_AGE_H * 3600):
                     q.pop("hist", None)
                     merged[_link_key(q["link"])] = q   # مفتاح موحّد (بلا ?query ولا سلاش أخير) حتى لا يتكرر نفس المنتج بين الجولات
     except Exception:

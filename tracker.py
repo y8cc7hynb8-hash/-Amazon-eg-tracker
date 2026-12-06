@@ -4568,6 +4568,27 @@ def main() -> None:
                             diag["cross_matched"] += 1
                             continue
                     diag["reject_reasons"][reason] += 1
+                    try:   # V51.8: مرفوض «بلا إثبات مستقل» لكن سعره أقل من وسيطه التاريخي هو: يُعرض في تبويب المحتملة فقط (لا تيليجرام) مع مرجعه الذاتي
+                        if reason == "no_real_proof" and h_stats and safe_int(h_stats.get("obs_days_30d")) >= 3:
+                            _om = safe_int(h_stats.get("median_30d"))
+                            if _om > 0 and 0 < it["price"] <= _om * 0.95 and len(SITE_POSSIBLE) < 1500:
+                                _own = {"med": _om, "p25": safe_int(h_stats.get("p25_30d")), "min": safe_int(h_stats.get("min_30d")),
+                                        "days": safe_int(h_stats.get("obs_days_30d")), "drop": round((_om - it["price"]) / _om * 100)}
+                                _e = SITE_POSSIBLE.get(clean_link)
+                                if _e is not None:
+                                    _e["own"] = _own
+                                    _e["price"] = it["price"]
+                                    _e["ts"] = now
+                                else:
+                                    SITE_POSSIBLE[clean_link] = {
+                                        "id": hashlib.md5(clean_link.encode()).hexdigest()[:8],
+                                        "title": it["title"], "store": st["name"], "cat": item_cat, "price": it["price"], "old": 0,
+                                        "drop_pct": 0, "link": it.get("link") or clean_link, "ts": now, "rating": safe_float(it.get("rating")),
+                                        "reviews": safe_int(it.get("reviews")), "why": "ما لقيناش متجر تاني بيبيعه (بلا إثبات مستقل)",
+                                        "img": SITE_IMG.get(_img_key(it.get("link") or clean_link), ""), "own": _own,
+                                    }
+                    except Exception:
+                        pass
                     try:   # V49.1: «عروض محتملة» — كل ما يبدو خصمًا ولم يمر، مع سبب الرفض ظاهرًا، للمراجعة اليدوية (لا يُرسل لتيليجرام أبدًا)
                         _why_ar = {"no_real_proof": "بلا إثبات مستقل", "fake_inflated_old_price": "السعر القديم مشكوك (ربما مبالغ فيه)",
                                    "low_product_rating": "تقييم المنتج منخفض", "competitor_is_cheaper_or_equal": "متجر آخر أرخص أو مساوٍ"}.get(reason)
