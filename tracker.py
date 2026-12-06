@@ -620,16 +620,22 @@ def _commit_satellite(state: dict, base_keys: Set[str]) -> bool:
             return True
         subprocess.run(["git", "config", "user.name", "deals-radar-laptop"], check=False)
         subprocess.run(["git", "config", "user.email", "laptop@users.noreply.github.com"], check=False)
-        subprocess.run(["git", "add", "--"] + files, capture_output=True, check=False)
+        _ad = subprocess.run(["git", "add", "--"] + files, capture_output=True, text=True, check=False)
+        if _ad.returncode != 0:
+            log(f"⚠ اللابتوب: git add فشل: {(_ad.stderr or _ad.stdout or '').strip()[:300]}")   # V52.0: كان الفشل صامتاً
         c = subprocess.run(["git", "commit", "-m", "chore: laptop sent list / proof cache", "--only", "--"] + files, capture_output=True, text=True, check=False)
         if c.returncode != 0:
+            log(f"⚠ اللابتوب: git commit فشل: {(c.stderr or c.stdout or '').strip()[:300]}")
             return False
         for _ in range(2):
             if not _git_sync_with_priority():
+                log("⚠ اللابتوب: مزامنة git (rebase) فشلت")
                 break
-            if subprocess.run(["git", "push", "origin", "main"], capture_output=True, text=True, check=False).returncode == 0:
+            _pu = subprocess.run(["git", "push", "origin", "main"], capture_output=True, text=True, check=False)
+            if _pu.returncode == 0:
                 log("💾 اللابتوب: تم رفع " + " و ".join(files))
                 return True
+            log(f"⚠ اللابتوب: git push فشل: {(_pu.stderr or _pu.stdout or '').strip()[-300:]}")
         subprocess.run(["git", "fetch", "origin", "main"], capture_output=True, check=False)
         subprocess.run(["git", "reset", "--soft", "origin/main"], capture_output=True, check=False)
         return False

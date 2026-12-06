@@ -1,0 +1,4 @@
+__pycache__/
+local_run/
+*.last_good_bak
+*.tmp
