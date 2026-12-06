@@ -3905,7 +3905,7 @@ def build_dynamic_stores(rules: dict) -> List[dict]:
         ("amz_tools_wf", "https://www.amazon.eg/s?i=hi&rh=p_n_deal_type%3A26901098031", "TOOLS")
     ]
     for c_key, base_u, cat_code in amz_cat_bases:
-        p1, p2 = _next_page_bounded(cursors, c_key, max_page=7)
+        p1, p2 = _next_page_bounded(cursors, c_key, max_page=12)   # V51.6: كان 7
         amazon_urls.append((f"{base_u}&s={amz_sort}&page={p1}&language=ar_AE", cat_code, c_key))
         amazon_urls.append((f"{base_u}&s=featured&page={p2}&language=ar_AE", cat_code, c_key))
 
