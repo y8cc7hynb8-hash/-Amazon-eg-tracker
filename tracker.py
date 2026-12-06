@@ -1706,6 +1706,9 @@ def _element_has_egp(price_el) -> bool:
     return False
 
 
+_MULTIBUY_RE = re.compile(r"(?:وفر|save)\s*(\d{1,2})\s*%\s*(?:على|on|when you buy)\s*(\d{1,2})\s*(?:سلع|قطع|items?|units?)", re.I)
+
+
 def extract_amazon_items(html_text: str, custom_blocked: Set[str], custom_bigrams: Set[str], hint_cat: str = "", kw_tag: str = "") -> List[dict]:
     items = []
     seen_asins = set()
@@ -1766,6 +1769,9 @@ def extract_amazon_items(html_text: str, custom_blocked: Set[str], custom_bigram
         if net_cur < cur and not old:
             old = cur
 
+        _mb = _MULTIBUY_RE.search(card_text)   # V51.7: عرض كمية من نص القائمة نفسه (وفر X% على N سلع)
+        multibuy = (int(_mb.group(1)), int(_mb.group(2))) if _mb and 1 <= int(_mb.group(1)) <= 60 and 2 <= int(_mb.group(2)) <= 50 else None
+
         seen_asins.add(asin)
         _im = div.select_one("img.s-image")
         if _im is not None:
@@ -1776,6 +1782,7 @@ def extract_amazon_items(html_text: str, custom_blocked: Set[str], custom_bigram
             "old": old if old > net_cur else 0,
             "link": f"https://www.amazon.eg/dp/{asin}",
             "coupon": coupon_txt,
+            "multibuy": multibuy,
             "has_event_badge": has_event_badge,
             "rating": rating,
             "reviews": reviews,
@@ -2604,6 +2611,8 @@ def _apply_ark_disc(it: dict, ad: dict, clean_link: str, deal_hash: str, h_stats
     it["saving_pct"] = round((ref - it["price"]) / ref * 100) if ref > it["price"] else 0
     it["conf_score"] = 78
     it["min_30d"] = h_stats["min_30d"]
+    it["median_30d_hist"] = h_stats.get("median_30d", 0)
+    it["p25_30d_hist"] = h_stats.get("p25_30d", 0)
     it["obs_days_30d"] = h_stats["obs_days_30d"]
     it["history_strength"] = h_stats["history_strength"]
     it["lowest_other"] = ad["next"]
@@ -3646,6 +3655,7 @@ def record_and_analyze_history(
     stats: Dict[str, Any] = {
         "min_30d": min(prices_30d) if prices_30d else 0,
         "median_30d": int(statistics.median(prices_30d)) if prices_30d else 0,
+        "p25_30d": int(statistics.quantiles(prices_30d, n=4, method="inclusive")[0]) if len(prices_30d) >= 4 else 0,
         "min_90d": min(prices_90d) if prices_90d else 0,
         "obs_days_30d": obs_30,
         "span_days_30d": span_days_30,
@@ -4582,6 +4592,8 @@ def main() -> None:
                 it["saving_pct"] = saving_pct
                 it["conf_score"] = conf_score
                 it["min_30d"] = h_stats["min_30d"]
+                it["median_30d_hist"] = h_stats.get("median_30d", 0)
+                it["p25_30d_hist"] = h_stats.get("p25_30d", 0)
                 it["obs_days_30d"] = h_stats["obs_days_30d"]
                 it["history_strength"] = h_stats["history_strength"]
                 it["lowest_other"] = lowest_other
@@ -4673,6 +4685,14 @@ def main() -> None:
                 f"📊 أقل سعر مسجل آخر 30 يوماً ({obs_d} يوم): {it['min_30d']:,} ج.م\n"
                 if it.get("min_30d") and obs_d >= 2 else ""
             )
+            try:   # V51.7: «الأقل في N يوم» ونطاق السعر المعتاد من تاريخ الرابط نفسه (قبل تسجيل سعر اليوم)
+                _mn30, _md30 = safe_int(it.get("min_30d")), safe_int(it.get("median_30d_hist"))
+                if _mn30 > 0 and obs_d >= 3 and it["price"] <= _mn30:
+                    hist_line = f"🏅 <b>أقل سعر رأيناه لهذا المنتج في {obs_d} يوم رصد</b> (السابق {_mn30:,} ج.م)\n"
+                elif _md30 > 0 and obs_d >= 3 and safe_int(it.get("p25_30d_hist")) > 0:
+                    hist_line += f"📈 النطاق المعتاد: {safe_int(it.get('p25_30d_hist')):,} – {_md30:,} ج.م\n"
+            except Exception:
+                pass
             rev_cnt = safe_int(it.get("reviews"))
             rev_str = f" ({rev_cnt:,} تقييم)" if rev_cnt > 0 else ""
             rate_line = f"⭐ التقييم: <b>{it['rating']}/5</b>{rev_str}\n" if it.get("rating", 0) >= 3.7 else ""
@@ -4683,6 +4703,11 @@ def main() -> None:
                 it.get("exact_model") and item_cat in STRICT_MATCH_CATS
                 and not it.get("lowest_other") and dtype != "أرخص من المنافسين (تحقق مباشر)"
             )
+            mb_line = ""
+            _mbv = it.get("multibuy")
+            if _mbv and isinstance(_mbv, (list, tuple)) and len(_mbv) == 2 and it["price"] > 0:
+                mb_line = (f"🛒 <i>عرض كمية على صفحة أمازون: وفر {_mbv[0]}% لو اشتريت {_mbv[1]} قطع (≈ {round(it['price'] * (1 - _mbv[0] / 100)):,} ج.م للقطعة). "
+                           f"السعر المؤكد أعلاه للقطعة الواحدة؛ الخصم بشرط شراء {_mbv[1]}.</i>\n")
             nocomp_line = "⚠️ <i>لم نعثر على نفس الموديل في المتاجر المنافسة للمقارنة المباشرة</i>\n" if no_comp else ""
             _lqh = it.get("lq_fresh_h")
             _lq_age = (f"منذ {max(1, int(_lqh * 60))} دقيقة" if isinstance(_lqh, (int, float)) and 0 <= _lqh < 1
@@ -4705,6 +4730,7 @@ def main() -> None:
                 f"{rate_line}"
                 f"{var_line}"
                 f"{coupon_line}"
+                f"{mb_line}"
                 f"🛡 مؤشر الثقة: <b>{conf}/100</b>\n"
                 f"🔗 {safe_link}"
             )
