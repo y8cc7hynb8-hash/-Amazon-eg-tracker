@@ -448,7 +448,7 @@ def sanitize_rules(raw_rules: Any) -> dict:
     liked = {str(k): safe_int(v) for k, v in (raw_rules.get("liked_brands") or {}).items() if safe_int(v) != 0}
     cat_affinity = {str(k): safe_int(v) for k, v in (raw_rules.get("category_affinity") or {}).items() if safe_int(v) != 0}
     store_mod = {str(k): safe_int(v) for k, v in (raw_rules.get("store_discount_modifiers") or {}).items() if -4 <= safe_int(v) <= 15}
-    page_cursors = {str(k): safe_int(v, 1) for k, v in (raw_rules.get("page_cursors") or {}).items() if 1 <= safe_int(v, 1) <= 8}
+    page_cursors = {str(k): safe_int(v, 1) for k, v in (raw_rules.get("page_cursors") or {}).items() if 1 <= safe_int(v, 1) <= 14}
 
     schema_ver = safe_int(raw_rules.get("schema_version"), 0)
     if schema_ver < 41:
@@ -3890,17 +3890,20 @@ def build_dynamic_stores(rules: dict) -> List[dict]:
     cursors = rules.setdefault("page_cursors", {})
     kw_scores = rules.setdefault("keyword_scores", {})
 
-    amz_sorts = ["exact-aware-popularity-rank", "featured", "review-rank"]
+    amz_sorts = ["exact-aware-popularity-rank", "featured", "review-rank", "date-desc-rank"]   # V51.9: + الأحدث (ثبت حيًا: 46 منتجًا بلا أي تقاطع مع featured)
     amz_sort = amz_sorts[run_counter % len(amz_sorts)]
     noon_sort = "sort[by]=popularity&sort[dir]=desc" if run_counter % 2 == 0 else "sort[by]=discount&sort[dir]=desc"
 
     log(f"🧭 جولة التحقق الصارم #{run_counter} | ترتيب أمازون=({amz_sort}) | نون=({noon_sort.split('&')[0]})")
 
+    # V51.9: الصفحات الأربع لم تعد ثابتة: المؤشر يتقدم كل جولة (برق 1..8، عروض اليوم 1..6) والترتيب يدور بين 4 أنواع. نفس عدد الطلبات.
+    _lp1, _lp2 = _next_page_bounded(cursors, "amz_lightning_pg", max_page=8)
+    _tp1, _tp2 = _next_page_bounded(cursors, "amz_today_pg", max_page=6)
     amazon_urls: List[Tuple[str, str, str]] = [
-        ("https://www.amazon.eg/s?rh=p_n_deal_type%3A26901099031&page=1&language=ar_AE", "GEN", "amz_lightning"),
-        ("https://www.amazon.eg/s?rh=p_n_deal_type%3A26901099031&page=2&language=ar_AE", "GEN", "amz_lightning"),
-        (f"https://www.amazon.eg/s?rh=p_n_deal_type%3A26901098031&s={amz_sort}&page=1&language=ar_AE", "GEN", "amz_today_deals"),
-        (f"https://www.amazon.eg/s?rh=p_n_deal_type%3A26901098031&s={amz_sort}&page=2&language=ar_AE", "GEN", "amz_today_deals"),
+        (f"https://www.amazon.eg/s?rh=p_n_deal_type%3A26901099031&page={_lp1}&language=ar_AE", "GEN", "amz_lightning"),
+        (f"https://www.amazon.eg/s?rh=p_n_deal_type%3A26901099031&page={_lp2}&language=ar_AE", "GEN", "amz_lightning"),
+        (f"https://www.amazon.eg/s?rh=p_n_deal_type%3A26901098031&s={amz_sort}&page={_tp1}&language=ar_AE", "GEN", "amz_today_deals"),
+        (f"https://www.amazon.eg/s?rh=p_n_deal_type%3A26901098031&s={amz_sort}&page={_tp2}&language=ar_AE", "GEN", "amz_today_deals"),
     ]
 
     amz_cat_bases = [
@@ -3923,7 +3926,9 @@ def build_dynamic_stores(rules: dict) -> List[dict]:
         chosen_kws = _select_evolving_keywords(kw_pool, kw_scores, count=3, run_counter=run_counter)
         for kw in chosen_kws:
             enc_kw = urllib.parse.quote_plus(kw)
-            amazon_urls.append((f"https://www.amazon.eg/s?k={enc_kw}&rh=p_n_pct-off-with-tax%3A10-&s={amz_sort}&page=1&language=ar_AE", cat_code, kw))
+            _kpg = (safe_int(cursors.get("kwp_" + kw), default=0) % 3) + 1   # V51.9: كل مرة يُستخدم فيها المصطلح يفتح صفحة مختلفة (1..3)
+            cursors["kwp_" + kw] = _kpg
+            amazon_urls.append((f"https://www.amazon.eg/s?k={enc_kw}&rh=p_n_pct-off-with-tax%3A10-&s={amz_sort}&page={_kpg}&language=ar_AE", cat_code, kw))
 
     try:
         _leads = _tg_leads(rules)
