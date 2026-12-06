@@ -12,6 +12,9 @@ DAY = 86400
 SITE_DIR = "docs"
 SITE_DATA = os.path.join(SITE_DIR, "data.json")
 DEALS_WINDOW_DAYS = 14
+# V51.5: نافذة الحداثة على الموقع (بالساعات). تُغيَّر بمتغير بيئة واحد دون المساس بالمنطق.
+SITE_DEALS_MAX_AGE_H = float(os.environ.get("SITE_DEALS_MAX_AGE_H", "6") or 6)       # قائمة العروض الرئيسية
+SITE_POSSIBLE_MAX_AGE_H = float(os.environ.get("SITE_POSSIBLE_MAX_AGE_H", "12") or 12)   # تبويب «عروض محتملة»
 MAX_DEALS = 400
 MAX_POSSIBLE = 1500
 MAX_COMPARE = 150
@@ -129,9 +132,16 @@ def _display_link(v: dict) -> str:
     return u
 
 
+def safe_ts(x) -> int:
+    try:
+        return int(x or 0)
+    except Exception:
+        return 0
+
+
 def build_site_data(state: dict, history: dict, market_index: dict, possible: Dict[str, dict], now: int | None = None) -> dict:
     now = int(now or time.time())
-    cutoff = now - DEALS_WINDOW_DAYS * DAY
+    cutoff = now - min(DEALS_WINDOW_DAYS * DAY, int(SITE_DEALS_MAX_AGE_H * 3600))
 
     deals: List[dict] = []
     for h, v in state.items():
@@ -177,7 +187,8 @@ def build_site_data(state: dict, history: dict, market_index: dict, possible: Di
         old = _pp.get(k)
         if old is None or (not old.get("img") and p.get("img")):
             _pp[k] = p
-    poss = list(_pp.values())[:MAX_POSSIBLE]
+    _pcut = now - int(SITE_POSSIBLE_MAX_AGE_H * 3600)
+    poss = [p for p in _pp.values() if safe_ts(p.get("ts")) >= _pcut][:MAX_POSSIBLE]
     for p in poss:
         p["cat"] = site_cat(p.get("title", ""), p.get("cat") or "GEN")
         p["hist"] = _hist_stats(history, p.get("link", ""), now)
