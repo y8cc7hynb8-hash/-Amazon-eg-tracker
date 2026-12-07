@@ -760,7 +760,14 @@ def send_telegram_deal(message: str, deal_hash: str) -> Optional[int]:
     res = _tg_post("sendMessage", payload)
     if res and isinstance(res.get("result"), dict):
         msg_id = safe_int(res["result"].get("message_id"))
-        return msg_id if msg_id > 0 else None
+        if msg_id > 0:
+            _links = re.findall(r'href="([^"]+)"', message)
+            _flat = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", message)).strip()[:300]
+            log(f"📨 SENT hash={deal_hash} msg_id={msg_id} link={_links[0] if _links else ''} | {_flat}")   # V52.4: كل إرسال يُسجل بالعنوان والرابط ومعرّف الرسالة
+            return msg_id
+        log(f"⚠ SENT بلا msg_id hash={deal_hash}")   # V52.4
+        return None
+    log(f"⚠ فشل إرسال hash={deal_hash} res={str(res)[:200]}")   # V52.4
     return None
 
 
