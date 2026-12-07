@@ -3828,16 +3828,16 @@ def evaluate_deal_strict(
 
 # ================= بناء الروابط وتوسيع الاستكشاف =================
 
-SINGLE_KEYWORD_POOLS: Dict[str, List[str]] = {
-    "GROC": ["نسكافيه", "قهوة", "زيت كريستال", "اريال", "برسيل", "داوني", "فيري", "شاي ليبتون", "عسل نحل", "حفاضات بامبرز", "تونة", "مكرونة"],
-    "PERF": ["lattafa perfume", "armaf perfume", "afnan perfume", "rasasi perfume", "عطر رجالي اصلي", "لوريال سيروم", "نيفيا", "ماكينة حلاقة براون", "عطر نسائي"],
-    "WATCH": ["casio watch", "seiko watch", "citizen watch", "fossil watch", "huawei watch", "xiaomi band", "ساعة يد رجالي"],
-    "FASH": ["adidas shoes", "nike shoes", "skechers", "puma shoes", "defacto", "شنطة ظهر لابتوب", "كوتشي رجالي"],
-    "TOOLS": ["شنيور بوش", "شنيور توتال", "شنيور انجكو", "طقم عدة ستانلي", "غسالة ضغط كارتشر", "منفاخ اطارات سيارة", "صاروخ كهربائي"],
-    "MOB": ["samsung galaxy a55", "samsung galaxy s24", "iphone 15", "iphone 16", "xiaomi redmi note 13", "realme", "oppo reno", "anker powerbank", "soundcore", "poco"],
-    "LAP": ["laptop lenovo", "laptop hp", "laptop dell", "laptop asus", "macbook air", "logitech mouse", "lenovo loq", "hp victus"],
-    "TV": ["شاشة سامسونج سمارت", "شاشة ال جي 4k", "شاشة توشيبا", "شاشة شارب", "شاشة تورنيدو", "شاشة 55 بوصة"],
-    "APPL": ["قلاية هوائية فيليبس", "قلاية هوائية تيفال", "ميكروويف شارب", "خلاط مولينكس", "مكنسة كهربائية", "مكواة بخار تيفال", "تكييف كاريير"]
+SINGLE_KEYWORD_POOLS: Dict[str, List[str]] = {   # V52.5: 3 كلمات إضافية لكل قسم، ونفس 3 لكل مسحة
+    "GROC": ["نسكافيه", "قهوة", "زيت كريستال", "اريال", "برسيل", "داوني", "فيري", "شاي ليبتون", "عسل نحل", "حفاضات بامبرز", "تونة", "مكرونة", "جبنة رومي", "لبن جهينة", "مياه معدنية"],
+    "PERF": ["lattafa perfume", "armaf perfume", "afnan perfume", "rasasi perfume", "عطر رجالي اصلي", "لوريال سيروم", "نيفيا", "ماكينة حلاقة براون", "عطر نسائي", "عطر ديور", "عطر فيرساتشي", "عطر جيفنشي"],
+    "WATCH": ["casio watch", "seiko watch", "citizen watch", "fossil watch", "huawei watch", "xiaomi band", "ساعة يد رجالي", "garmin watch", "apple watch", "ساعة ذكية"],
+    "FASH": ["adidas shoes", "nike shoes", "skechers", "puma shoes", "defacto", "شنطة ظهر لابتوب", "كوتشي رجالي", "crocs egypt", "converse shoes", "new balance"],
+    "TOOLS": ["شنيور بوش", "شنيور توتال", "شنيور انجكو", "طقم عدة ستانلي", "غسالة ضغط كارتشر", "منفاخ اطارات سيارة", "صاروخ كهربائي", "ماكينة لحام", "هلتي", "طقم مفكات"],
+    "MOB": ["samsung galaxy a55", "samsung galaxy s24", "iphone 15", "iphone 16", "xiaomi redmi note 13", "realme", "oppo reno", "anker powerbank", "soundcore", "poco", "iphone 17", "samsung galaxy a56", "honor x9"],
+    "LAP": ["laptop lenovo", "laptop hp", "laptop dell", "laptop asus", "macbook air", "logitech mouse", "lenovo loq", "hp victus", "laptop acer", "laptop msi", "laptop lenovo ideapad"],
+    "TV": ["شاشة سامسونج سمارت", "شاشة ال جي 4k", "شاشة توشيبا", "شاشة شارب", "شاشة تورنيدو", "شاشة 55 بوصة", "شاشة سوني", "شاشة هايسنس", "بروجيكتور"],
+    "APPL": ["قلاية هوائية فيليبس", "قلاية هوائية تيفال", "ميكروويف شارب", "خلاط مولينكس", "مكنسة كهربائية", "مكواة بخار تيفال", "تكييف كاريير", "غسالة اطباق", "سخان مياه", "شفاط مطبخ"]
 }
 
 
