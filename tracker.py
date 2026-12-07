@@ -540,12 +540,15 @@ def save_json(path: str, data: dict) -> bool:
 
 def _git_sync_with_priority() -> bool:
     """V49.5: دمج مع origin/main مع أولوية لنسخة البوت المحلية من ملفات الحالة عند التعارض.
-    قبل هذا: أي دفع خارجي (تعديل كود) أثناء جولة كان يصطدم بتعديل البوت لنفس الملفات
-    (learned_rules.json/data.json) فيفشل الـ rebase ويبقى الالتزام المحلي عالقًا للأبد — كل المسحات تضيع."""
+    V52.3: صار يفشل بصوت عالٍ. قبل هذا كان يرجع True في كل الحالات تقريباً، فالتزام عالق واحد
+    يُفشل كل المسحات في الجولة كلها بصمت (حدث اليوم من 09:25 حتى نهاية الجولة)."""
     subprocess.run(["git", "fetch", "origin", "main"], capture_output=True, check=False)
-    rb = subprocess.run(["git", "rebase", "origin/main"], capture_output=True, text=True, check=False)
+    rb = subprocess.run(["git", "rebase", "--autostash", "origin/main"], capture_output=True, text=True, check=False)
     if rb.returncode == 0:
         return True
+    if not _is_git_rebase_in_progress():
+        log(f"⚠ مزامنة git فشلت بلا rebase: {(rb.stderr or rb.stdout or '').strip()[:300]}")   # V52.3
+        return False
     for _ in range(10):
         if not _is_git_rebase_in_progress():
             return True
@@ -555,10 +558,15 @@ def _git_sync_with_priority() -> bool:
             subprocess.run(["git", "checkout", "--theirs", "--"] + files, capture_output=True, check=False)
             subprocess.run(["git", "add", "--"] + files, capture_output=True, check=False)
         cont = subprocess.run(["git", "-c", "core.editor=true", "rebase", "--continue"], capture_output=True, text=True, check=False)
-        if cont.returncode != 0 and _is_git_rebase_in_progress():
-            subprocess.run(["git", "rebase", "--skip"], capture_output=True, check=False)   # التزام أصبح فارغًا بعد الحل
+        if cont.returncode == 0:
+            return True
+        if not _is_git_rebase_in_progress():
+            log(f"⚠ rebase توقف: {(cont.stderr or cont.stdout or '').strip()[:300]}")   # V52.3
+            return False
+        subprocess.run(["git", "rebase", "--skip"], capture_output=True, check=False)   # التزام أصبح فارغًا بعد الحل
     subprocess.run(["git", "rebase", "--abort"], capture_output=True, check=False)
-    return not _is_git_rebase_in_progress()
+    log("⚠ rebase لم يكتمل بعد 10 محاولات — أُلغي، سنبدأ الجولة القادمة من origin/main")   # V52.3
+    return False
 
 
 def _is_git_rebase_in_progress() -> bool:
@@ -690,11 +698,13 @@ def commit_state(state: dict, history: dict, rules: dict, market_index: dict) ->
 
         push_res = subprocess.run(["git", "push", "origin", "main"], capture_output=True, text=True, check=False)
         if push_res.returncode != 0:   # سباق دفع آخر — مزامنة ثم محاولة أخيرة
+            log(f"⚠ git push فشل: {(push_res.stderr or push_res.stdout or '').strip()[-300:]}")   # V52.3: كان صامتاً
             if _git_sync_with_priority():
                 push_res = subprocess.run(["git", "push", "origin", "main"], capture_output=True, text=True, check=False)
         if push_res.returncode == 0:
             log("💾 تم حفظ ومزامنة الذاكرة والسجل السوقي في GitHub بنجاح.")
             return True
+        log(f"⚠ فشل حفظ الحالة في GitHub: {(push_res.stderr or push_res.stdout or '').strip()[-300:]}")   # V52.3
         return False
     except Exception as e:
         log(f"⚠ خطأ Git: {e}")
