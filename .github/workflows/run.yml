@@ -45,7 +45,7 @@ jobs:
         run: |
           for i in $(seq 1 10); do
             echo "===== Scan $i / 10 - $(date -u '+%Y-%m-%d %H:%M UTC') ====="
-            python -u tracker.py || true
+            timeout -k 30 2100 python -u tracker.py || echo "scan rc=$? (124=timeout) at $(date -u '+%Y-%m-%d %H:%M UTC')"
             if [ "$i" -lt 10 ]; then
               sleep 1680
             fi
