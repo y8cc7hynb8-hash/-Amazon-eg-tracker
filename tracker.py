@@ -1548,6 +1548,10 @@ BACKOFF_STORES = ("amazon", "noon", "2b", "raneen")
 BACKOFF_MAX = 14.0
 
 
+_AMZ_BLOCK_STREAK = [0]   # V52.2: pages rejected consecutively by Amazon (challenge/IP) since last success
+AMZ_BLOCK_MODE_AFTER = 12  # V52.2: after 12 consecutive rejections enter economy mode: one fingerprint attempt per page
+
+
 def _bo_hit(store_id: str) -> None:
     if store_id in BACKOFF_STORES:
         BOT_BACKOFF[store_id] = min(BACKOFF_MAX, BOT_BACKOFF[store_id] * 1.5 + 1.0)
@@ -1556,6 +1560,8 @@ def _bo_hit(store_id: str) -> None:
 def _bo_ok(store_id: str) -> None:
     if store_id in BOT_BACKOFF:
         BOT_BACKOFF[store_id] = max(0.0, BOT_BACKOFF[store_id] * 0.8 - 0.2)
+    if store_id == "amazon":
+        _AMZ_BLOCK_STREAK[0] = 0   # V52.2: a page succeeded, block broken, full chain again
 
 
 def smart_fetch(url: str, store_id: str, is_amazon: bool = False, fast_mode: bool = False, allow_proxy: bool = True) -> Tuple[str, bool]:
@@ -1618,6 +1624,9 @@ def smart_fetch(url: str, store_id: str, is_amazon: bool = False, fast_mode: boo
             fps = ["chrome131", "chrome124", "chrome136", "chrome120"]
             random.shuffle(fps)
             attempts = 2 if fast_mode else (4 if store_id == "jumia" else 3)
+            if is_amazon and _AMZ_BLOCK_STREAK[0] >= AMZ_BLOCK_MODE_AFTER:
+                attempts = 1   # V52.2: IP-level block confirmed, another fingerprint does not help and multiplies requests (same logic as V51.0 for 503)
+                FETCH_FAIL[store_id]["block_mode_pages"] += 1
             _n404 = 0
             for fp in fps[:attempts]:
                 try:
@@ -1627,6 +1636,8 @@ def smart_fetch(url: str, store_id: str, is_amazon: bool = False, fast_mode: boo
                         _bo_ok(store_id)
                         return r.text, False
                     FETCH_FAIL[store_id][f"cffi_{r.status_code}_blocked"] += 1
+                    if is_amazon:
+                        _AMZ_BLOCK_STREAK[0] += 1
                     if r.status_code == 404 and store_id != "jumia":
                         _n404 += 1
                         if _n404 >= 2:
@@ -1649,6 +1660,8 @@ def smart_fetch(url: str, store_id: str, is_amazon: bool = False, fast_mode: boo
                         return r.text, False
                     _bo_hit(store_id)
                     FETCH_FAIL[store_id][f"cloudscraper_{r.status_code}_blocked"] += 1
+                    if is_amazon:
+                        _AMZ_BLOCK_STREAK[0] += 1
                 except Exception as _e:
                     FETCH_FAIL[store_id]["cloudscraper_exc_" + type(_e).__name__] += 1
 
@@ -1682,6 +1695,8 @@ def smart_fetch(url: str, store_id: str, is_amazon: bool = False, fast_mode: boo
                 if not is_blocked_page(r.text, 200, is_amazon=is_amazon, store_id=store_id):
                     return r.text, True
                 FETCH_FAIL[store_id][f"{pname}_blocked_page"] += 1
+                if is_amazon:
+                    _AMZ_BLOCK_STREAK[0] += 1
             except Exception as _e:
                 FETCH_FAIL[store_id][f"{pname}_exc_{type(_e).__name__}"] += 1
                 continue
