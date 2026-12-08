@@ -1572,8 +1572,8 @@ AMZ_BLOCK_MODE_AFTER = 12  # V52.2: after 12 consecutive rejections enter econom
 # الضغط = أحداث حجب لكل صفحة أمازون نجحت في المسحة السابقة. فوق الحد العالي تصغر الميزانية
 # (صفحة واحدة لكل قسم، صفحتان للعروض بدل 4، وكلمتان لكل قسم بدل 3) بلا أي تغيير في معيار التحقق،
 # وتعود وحدها عندما يهبط الضغط تحت الحد المنخفض (hysteresis) حتى لا تتذبذب كل مسحة.
-AMZ_BUDGET_HIGH_PRESSURE = float(os.environ.get("AMZ_BUDGET_HIGH_PRESSURE", 6.0))   # ليالي الحجب الثقيل: 10-16 حجب/صفحة
-AMZ_BUDGET_LOW_PRESSURE = float(os.environ.get("AMZ_BUDGET_LOW_PRESSURE", 3.5))    # بعد الظهر كان ~4، فنعود تحت 3.5 فقط
+AMZ_BUDGET_HIGH_PRESSURE = float(os.environ.get("AMZ_BUDGET_HIGH_PRESSURE", 3.5))   # قياس حقيقي ليلي: 111 حجب على 28 صفحة نجحت = 3.96
+AMZ_BUDGET_LOW_PRESSURE = float(os.environ.get("AMZ_BUDGET_LOW_PRESSURE", 2.5))    # الميزانية الكاملة ترجع تحت 2.5 حجب لكل صفحة ناجحة
 
 
 def _bo_hit(store_id: str) -> None:
