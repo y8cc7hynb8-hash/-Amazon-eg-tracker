@@ -1,0 +1,39 @@
+name: Probe external sources
+
+# ملف فحص فقط: لا يمسح ولا يرسل ولا يعدّل أي حالة. يُشغّل يدوياً من Actions فقط.
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: URL to probe from the runner IP
+        required: false
+        default: https://www.egprices.com/en/product/apple-iphone-15
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Plain curl
+        run: |
+          echo "target=${{ inputs.target }}"
+          curl -s -o /tmp/p.html -w "curl_code=%{http_code} size=%{size_download}\n" -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36" -H "Accept-Language: ar,en;q=0.9" --max-time 25 "${{ inputs.target }}" || echo "curl failed rc=$?"
+          head -c 120 /tmp/p.html || true
+          echo
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: curl_cffi impersonation (what the bot uses)
+        env:
+          TARGET: ${{ inputs.target }}
+        run: |
+          pip install -q curl_cffi
+          python3 -c 'from curl_cffi import requests as cr; import os
+          urls=[os.environ["TARGET"], "https://www.egprices.com/en/category/mobile-phones-tablets/mobile-phones"]
+          for u in urls:
+              for fp in ("chrome131","chrome124"):
+                  try:
+                      r=cr.get(u,impersonate=fp,timeout=25,headers={"Accept-Language":"ar,en;q=0.9"}); b=r.text or ""
+                      print(fp,u,r.status_code,"len=",len(b),"challenge=",("Just a moment" in b),flush=True)
+                  except Exception as e:
+                      print(fp,u,"EXC",type(e).__name__,str(e)[:120],flush=True)'
