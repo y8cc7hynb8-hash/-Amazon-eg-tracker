@@ -23,6 +23,14 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
+      # V52.7: التشغيل قد ينتظر في الطابور دقائق طويلة، وحين يبدأ كان يقرأ نسخة الحالة القديمة من وقت الإرسال إلى الطابور،
+      # فيمسح سجلات أُرسلت بعده ويعيد إرسال نفس الصفقة (حدث فعلاً: 14684 ثم 14687). هذه الخطوة تُثبّت البداية على آخر main.
+      - name: Sync to latest main before the first scan
+        run: |
+          git fetch --no-tags --depth=1 origin main
+          git reset --hard FETCH_HEAD
+          git log --oneline -1
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
