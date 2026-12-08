@@ -1568,6 +1568,13 @@ BACKOFF_MAX = 14.0
 _AMZ_BLOCK_STREAK = [0]   # V52.2: pages rejected consecutively by Amazon (challenge/IP) since last success
 AMZ_BLOCK_MODE_AFTER = 12  # V52.2: after 12 consecutive rejections enter economy mode: one fingerprint attempt per page
 
+# V52.6: ميزانية طلبات أمازون تتقلص مؤقتاً عندما يكون ضغط الحجب عالياً.
+# الضغط = أحداث حجب لكل صفحة أمازون نجحت في المسحة السابقة. فوق الحد العالي تصغر الميزانية
+# (صفحة واحدة لكل قسم، صفحتان للعروض بدل 4، وكلمتان لكل قسم بدل 3) بلا أي تغيير في معيار التحقق،
+# وتعود وحدها عندما يهبط الضغط تحت الحد المنخفض (hysteresis) حتى لا تتذبذب كل مسحة.
+AMZ_BUDGET_HIGH_PRESSURE = float(os.environ.get("AMZ_BUDGET_HIGH_PRESSURE", 6.0))   # ليالي الحجب الثقيل: 10-16 حجب/صفحة
+AMZ_BUDGET_LOW_PRESSURE = float(os.environ.get("AMZ_BUDGET_LOW_PRESSURE", 3.5))    # بعد الظهر كان ~4، فنعود تحت 3.5 فقط
+
 
 def _bo_hit(store_id: str) -> None:
     if store_id in BACKOFF_STORES:
@@ -3935,14 +3942,29 @@ def build_dynamic_stores(rules: dict) -> List[dict]:
     log(f"🧭 جولة التحقق الصارم #{run_counter} | ترتيب أمازون=({amz_sort}) | نون=({noon_sort.split('&')[0]})")
 
     # V51.9: الصفحات الأربع لم تعد ثابتة: المؤشر يتقدم كل جولة (برق 1..8، عروض اليوم 1..6) والترتيب يدور بين 4 أنواع. نفس عدد الطلبات.
+    # V52.6: قرار الميزانية من ضغط الحجب المقاس في المسحة السابقة (محفوظ في rules)
+    _prev_pressure = float(rules.get("amz_block_pressure") or 0.0)
+    _amz_tier = str(rules.get("amz_budget_tier") or "normal")
+    if _prev_pressure >= AMZ_BUDGET_HIGH_PRESSURE:
+        _amz_tier = "low"
+    elif _prev_pressure <= AMZ_BUDGET_LOW_PRESSURE:
+        _amz_tier = "normal"
+    rules["amz_budget_tier"] = _amz_tier
+    _amz_low = (_amz_tier == "low")
+    if _amz_low:
+        log(f"🧊 ميزانية أمازون مخفّضة هذه المسحة (ضغط الحجب {_prev_pressure:.1f} حجب لكل صفحة ناجحة) — طلبات أقل، ومعيار التحقق كما هو")
+
     _lp1, _lp2 = _next_page_bounded(cursors, "amz_lightning_pg", max_page=8)
     _tp1, _tp2 = _next_page_bounded(cursors, "amz_today_pg", max_page=6)
     amazon_urls: List[Tuple[str, str, str]] = [
         (f"https://www.amazon.eg/s?rh=p_n_deal_type%3A26901099031&page={_lp1}&language=ar_AE", "GEN", "amz_lightning"),
-        (f"https://www.amazon.eg/s?rh=p_n_deal_type%3A26901099031&page={_lp2}&language=ar_AE", "GEN", "amz_lightning"),
         (f"https://www.amazon.eg/s?rh=p_n_deal_type%3A26901098031&s={amz_sort}&page={_tp1}&language=ar_AE", "GEN", "amz_today_deals"),
-        (f"https://www.amazon.eg/s?rh=p_n_deal_type%3A26901098031&s={amz_sort}&page={_tp2}&language=ar_AE", "GEN", "amz_today_deals"),
     ]
+    if not _amz_low:
+        amazon_urls += [
+            (f"https://www.amazon.eg/s?rh=p_n_deal_type%3A26901099031&page={_lp2}&language=ar_AE", "GEN", "amz_lightning"),
+            (f"https://www.amazon.eg/s?rh=p_n_deal_type%3A26901098031&s={amz_sort}&page={_tp2}&language=ar_AE", "GEN", "amz_today_deals"),
+        ]
 
     amz_cat_bases = [
         ("amz_elec_wf", "https://www.amazon.eg/s?i=electronics&rh=p_n_deal_type%3A26901098031", "MOB"),
@@ -3958,10 +3980,11 @@ def build_dynamic_stores(rules: dict) -> List[dict]:
     for c_key, base_u, cat_code in amz_cat_bases:
         p1, p2 = _next_page_bounded(cursors, c_key, max_page=12)   # V51.6: كان 7
         amazon_urls.append((f"{base_u}&s={amz_sort}&page={p1}&language=ar_AE", cat_code, c_key))
-        amazon_urls.append((f"{base_u}&s=featured&page={p2}&language=ar_AE", cat_code, c_key))
+        if not _amz_low:   # V52.6: الصفحة الثانية تُترك في وضع الضغط العالي
+            amazon_urls.append((f"{base_u}&s=featured&page={p2}&language=ar_AE", cat_code, c_key))
 
     for cat_code, kw_pool in SINGLE_KEYWORD_POOLS.items():
-        chosen_kws = _select_evolving_keywords(kw_pool, kw_scores, count=3, run_counter=run_counter)
+        chosen_kws = _select_evolving_keywords(kw_pool, kw_scores, count=(2 if _amz_low else 3), run_counter=run_counter)
         for kw in chosen_kws:
             enc_kw = urllib.parse.quote_plus(kw)
             _kpg = (safe_int(cursors.get("kwp_" + kw), default=0) % 3) + 1   # V51.9: كل مرة يُستخدم فيها المصطلح يفتح صفحة مختلفة (1..3)
@@ -4077,6 +4100,7 @@ def _fetch_and_extract_task(
     sid, sname, stype = st["id"], st["name"], st["type"]
     is_amz = (stype == "amazon")
 
+    FETCH_FAIL[sid]["pages_tried"] += 1   # V52.6: صفحات القوائم المطلوبة (لقياس ضغط الحجب)
     html_txt, via_proxy = smart_fetch(url, sid, is_amazon=is_amz)
     if not html_txt and sid not in ("jumia", "amazon", "noon"):
         # حجب متقطع (403/مهلة): محاولة ثانية بعد انتظار عشوائي
@@ -4084,6 +4108,7 @@ def _fetch_and_extract_task(
         html_txt, via_proxy = smart_fetch(url, sid, is_amazon=is_amz)
     if not html_txt:
         return (sid, False, [])
+    FETCH_FAIL[sid]["pages_ok"] += 1
 
     if is_amz:
         ext = extract_amazon_items(html_txt, custom_blocked, custom_bigrams, hint_cat=hint_cat, kw_tag=kw_tag)
@@ -5021,6 +5046,25 @@ def main() -> None:
             log(f"⚠ قائمة المتابعة: {type(_we).__name__}")
 
         # حفظ وسيط فور انتهاء الإرسال حتى لا تضيع حالة التكرار لو قُتلت الجولة لاحقاً
+        # V52.6: قياس ضغط الحجب على أمازون (أحداث حجب لكل صفحة نجحت) وحفظه لتصغير ميزانية المسحة القادمة.
+        # عدّادات FETCH_FAIL تراكمية داخل العملية الواحدة، فنطرح لقطة المسحة السابقة للحصول على فرق هذه المسحة.
+        try:
+            _ff_amz = FETCH_FAIL.get("amazon") or Counter()
+            _blk_now = sum(v for k, v in _ff_amz.items() if k.endswith("_blocked") or k.endswith("_blocked_page"))
+            _ok_now = safe_int(_ff_amz.get("pages_ok"))
+            _snap = rules.get("amz_ff_snapshot") if isinstance(rules.get("amz_ff_snapshot"), dict) else {}
+            _blk_d = _blk_now - safe_int(_snap.get("blocked"))
+            _ok_d = _ok_now - safe_int(_snap.get("ok_pages"))
+            if _blk_d < 0 or _ok_d < 0:   # عملية جديدة: العدّادات بدأت من الصفر
+                _blk_d, _ok_d = _blk_now, _ok_now
+            if _ok_d > 0:
+                rules["amz_block_pressure"] = round(_blk_d / float(_ok_d), 2)
+            elif _blk_d > 0:
+                rules["amz_block_pressure"] = 9.99   # حجب كامل بلا صفحة ناجحة
+            rules["amz_ff_snapshot"] = {"blocked": _blk_now, "ok_pages": _ok_now}
+            rules["amz_budget_last"] = {"blocked": _blk_d, "ok_pages": _ok_d, "tier": rules.get("amz_budget_tier", "normal")}
+        except Exception as _bpe:
+            log(f"⚠ قياس ضغط الحجب: {type(_bpe).__name__}")
         save_json(STATE_FILE, state)
         save_json(HISTORY_FILE, history)
         rules["fetch_backoff"] = {k: round(v, 2) for k, v in BOT_BACKOFF.items() if v > 0.5}   # V48.1
