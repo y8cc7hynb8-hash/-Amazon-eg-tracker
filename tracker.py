@@ -1573,6 +1573,11 @@ BACKOFF_STORES = ("amazon", "noon", "2b", "raneen")
 BACKOFF_MAX = 14.0
 
 
+# V52.8: JinaReader صار يرد 401 (حد مجاني/مفتاح) — بعد 4 رفض متتالٍ نتوقف عن استدعائه لبقية المسحة بدل إهدار طلب على كل صفحة محجوبة.
+# الحالة داخل العملية فقط، فكل مسحة تعيد المحاولة مرة واحدة ثم تتوقف إن استمر الرفض.
+_JINA_STATE = {"fails": 0, "skip": False}
+JINA_MAX_FAILS = 4
+
 _AMZ_BLOCK_STREAK = [0]   # V52.2: pages rejected consecutively by Amazon (challenge/IP) since last success
 AMZ_BLOCK_MODE_AFTER = 12  # V52.2: after 12 consecutive rejections enter economy mode: one fingerprint attempt per page
 
@@ -1715,6 +1720,8 @@ def smart_fetch(url: str, store_id: str, is_amazon: bool = False, fast_mode: boo
                 ("JinaReader-HTML", f"https://r.jina.ai/{fresh_url}")
             ]
         for pname, purl in proxies:
+            if pname == "JinaReader-HTML" and _JINA_STATE["skip"]:   # V52.8
+                continue
             try:
                 h = {"User-Agent": random.choice(UA_LIST), "Accept-Language": AR_LANG, "Cache-Control": "no-cache"}
                 if pname == "JinaReader-HTML":
@@ -1723,8 +1730,15 @@ def smart_fetch(url: str, store_id: str, is_amazon: bool = False, fast_mode: boo
                 r = cffi_requests.get(purl, headers=h, impersonate="chrome120", timeout=14) if HAS_CFFI else requests.get(purl, headers=h, timeout=14)
                 if r.status_code != 200 or not r.text:
                     FETCH_FAIL[store_id][f"{pname}_{r.status_code}"] += 1
+                    if pname == "JinaReader-HTML" and r.status_code in (401, 402, 403, 429):   # V52.8
+                        _JINA_STATE["fails"] += 1
+                        if _JINA_STATE["fails"] >= JINA_MAX_FAILS and not _JINA_STATE["skip"]:
+                            _JINA_STATE["skip"] = True
+                            log("⏭ JinaReader يرفض الطلبات: أوقفناه لبقية هذه المسحة فقط")
                     continue
                 if not is_blocked_page(r.text, 200, is_amazon=is_amazon, store_id=store_id):
+                    if pname == "JinaReader-HTML":
+                        _JINA_STATE["fails"] = 0   # V52.8: نجح، نصفّر العد
                     return r.text, True
                 FETCH_FAIL[store_id][f"{pname}_blocked_page"] += 1
                 if is_amazon:
