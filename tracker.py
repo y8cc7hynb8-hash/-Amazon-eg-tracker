@@ -4013,6 +4013,11 @@ def build_dynamic_stores(rules: dict) -> List[dict]:
             cursors["kwp_" + kw] = _kpg
             amazon_urls.append((f"https://www.amazon.eg/s?k={enc_kw}&rh=p_n_pct-off-with-tax%3A10-&s={amz_sort}&page={_kpg}&language=ar_AE", cat_code, kw))
 
+    # V52.9: مصدر اكتشاف للتابلت — بحث «ipad» بنفس فلتر 10% ونفس الترتيب المتغيّر، والصفحة تدور 1..3 (طلب واحد لكل مسحة)
+    _ipad_pg = (safe_int(cursors.get("kwp_ipad"), default=0) % 3) + 1
+    cursors["kwp_ipad"] = _ipad_pg
+    amazon_urls.append((f"https://www.amazon.eg/s?k=ipad&rh=p_n_pct-off-with-tax%3A10-&s={amz_sort}&page={_ipad_pg}&language=ar_AE", "MOB", "amz_ipad"))
+
     try:
         _leads = _tg_leads(rules)
     except Exception:
