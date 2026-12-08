@@ -4237,6 +4237,19 @@ def _watchlist_run(items: List[dict], history: dict, state: dict, rules: dict, n
                     if med <= 0 or od < 3:
                         WATCH_DIAG["no_history_yet"] += 1
                         continue
+                    # V52.10: قياس فقط — توزيع الهبوط الفعلي عن وسيط 30 يوماً لكل مطابقة لها تاريخ كافٍ،
+                    # حتى نعرف كم مطابقة كانت ستمرّ عند كل عتبة (3/5/7/10%). لا يغيّر أي قرار.
+                    _act_drop = (med - p) * 100.0 / med
+                    if _act_drop < 3:
+                        WATCH_DIAG["drop_lt3"] += 1
+                    elif _act_drop < 5:
+                        WATCH_DIAG["drop_3to5"] += 1
+                    elif _act_drop < 7:
+                        WATCH_DIAG["drop_5to7"] += 1
+                    elif _act_drop < 10:
+                        WATCH_DIAG["drop_7to10"] += 1
+                    else:
+                        WATCH_DIAG["drop_ge10"] += 1
                     if p > med * (1 - safe_int(w.get("drop_pct")) / 100.0):
                         WATCH_DIAG["drop_too_small"] += 1
                         continue
