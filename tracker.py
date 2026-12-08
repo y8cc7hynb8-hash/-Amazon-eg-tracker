@@ -467,6 +467,7 @@ def sanitize_rules(raw_rules: Any) -> dict:
                 model_baselines[k] = {"med": med, "cnt": cnt, "ts": ts}
 
     stats_raw = raw_rules.get("stats") or {}
+    _snap_raw = raw_rules.get("amz_ff_snapshot") or {}
     return {
         "schema_version": 41,
         "webhook_cleared": bool(raw_rules.get("webhook_cleared", False)),
@@ -492,7 +493,14 @@ def sanitize_rules(raw_rules: Any) -> dict:
             "arkhas_cheaper_caught": safe_int(stats_raw.get("arkhas_cheaper_caught")),   # V47.1: حفظ العداد عبر الجولات (من مراجعة اقتراح Gemini)
             "last_decay_ts": safe_int(stats_raw.get("last_decay_ts"))
         },
-        "fetch_backoff": {str(k): min(BACKOFF_MAX, max(0.0, safe_float(v))) for k, v in (raw_rules.get("fetch_backoff") or {}).items() if safe_float(v) > 0}   # V48.1
+        "fetch_backoff": {str(k): min(BACKOFF_MAX, max(0.0, safe_float(v))) for k, v in (raw_rules.get("fetch_backoff") or {}).items() if safe_float(v) > 0},   # V48.1
+        # V52.6: ضغط الحجب ومستوى ميزانية أمازون كانا يُحفظان ثم يُسقطان هنا عند التحميل، فيعود كل مسحة إلى الافتراضي ولا تُصغَّر الميزانية أبداً
+        "amz_block_pressure": max(0.0, safe_float(raw_rules.get("amz_block_pressure"))),
+        "amz_budget_tier": "low" if str(raw_rules.get("amz_budget_tier") or "").strip().lower() == "low" else "normal",
+        "amz_ff_snapshot": {
+            "blocked": safe_int(_snap_raw.get("blocked")) if isinstance(_snap_raw, dict) else 0,
+            "ok_pages": safe_int(_snap_raw.get("ok_pages")) if isinstance(_snap_raw, dict) else 0,
+        }
     }
 
 
