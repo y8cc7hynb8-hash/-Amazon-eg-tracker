@@ -4064,6 +4064,18 @@ def build_dynamic_stores(rules: dict) -> List[dict]:
         ("https://www.jumia.com.eg/ar/watches-sunglasses/?sort=popularity&page=1", "WATCH", "jum_watch"),
         ("https://www.jumia.com.eg/ar/home-improvement-tools/?sort=popularity&page=1", "TOOLS", "jum_tools")
     ]
+    # V52.15: جوميا محجوب على السيرفر السحابي — 84 محاولة محجوبة مقابل صفحة واحدة ناجحة في المسحة الواحدة.
+    # نحاول صفحة واحدة فقط كل خمس مسحات بدل تسع صفحات كل مسحة: يبقى حياً ويلتقط تلقائياً لو رُفع الحجب،
+    # ولا نضيّع طلبات على حجب مؤكد. الطلبات الموفَّرة لا تُحوَّل إلى أمازون (الحجب هناك هو القيد أصلاً).
+    # العدّاد يبقى دائماً بين 1 و5 (تحميل page_cursors يرفض القيم خارج 1..14، فلو تجاوزناها لعاد صفراً)
+    _jm_scan = (safe_int(cursors.get("jumia_scan"), default=0) % 5) + 1
+    cursors["jumia_scan"] = _jm_scan
+    if _jm_scan == 5:
+        _jm_rot = (safe_int(cursors.get("jumia_rot"), default=0) % len(jumia_urls)) + 1
+        cursors["jumia_rot"] = _jm_rot
+        jumia_urls = [jumia_urls[_jm_rot - 1]]
+    else:
+        jumia_urls = []
 
     p_cs1, p_cs2 = _next_page_bounded(cursors, "store_cairosales", max_page=5)
     p_2b1, p_2b2 = _next_page_bounded(cursors, "store_2b", max_page=7)
