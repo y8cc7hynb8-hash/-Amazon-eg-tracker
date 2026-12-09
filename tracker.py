@@ -4225,10 +4225,18 @@ def _watchlist_run(items: List[dict], history: dict, state: dict, rules: dict, n
             for w in wl:
                 if not _wl_match(w, tn):
                     continue
-                WATCH_DIAG["matched_" + str(w.get("id", "w"))] += 1
+                # V52.12: قياس فقط — فصل العدّادات لكل قائمة متابعة على حدة (المطابقات، تحت الأرضية، فوق السقف)
+                # لأن العدّاد المشترك out_of_price_range كان يخلط بين الأرضية والسقف ولا يفرّق بين قائمة وأخرى.
+                _wid = str(w.get("id", "w"))
+                WATCH_DIAG["matched_" + _wid] += 1
+                WATCH_DIAG["psum_" + _wid] += p
                 mn, mx = safe_int(w.get("min")), safe_int(w.get("max"))
                 if (mn and p < mn) or (mx and p > mx):
                     WATCH_DIAG["out_of_price_range"] += 1
+                    if mn and p < mn:
+                        WATCH_DIAG["below_floor_" + _wid] += 1
+                    elif mx and p > mx:
+                        WATCH_DIAG["above_max_" + _wid] += 1
                     continue
                 hs = {}
                 if safe_int(w.get("drop_pct")) > 0:
@@ -4236,20 +4244,26 @@ def _watchlist_run(items: List[dict], history: dict, state: dict, rules: dict, n
                     med, od = safe_int(hs.get("median_30d")), safe_int(hs.get("obs_days_30d"))
                     if med <= 0 or od < 3:
                         WATCH_DIAG["no_history_yet"] += 1
+                        WATCH_DIAG["no_history_" + _wid] += 1
                         continue
                     # V52.10: قياس فقط — توزيع الهبوط الفعلي عن وسيط 30 يوماً لكل مطابقة لها تاريخ كافٍ،
                     # حتى نعرف كم مطابقة كانت ستمرّ عند كل عتبة (3/5/7/10%). لا يغيّر أي قرار.
                     _act_drop = (med - p) * 100.0 / med
                     if _act_drop < 3:
                         WATCH_DIAG["drop_lt3"] += 1
+                        WATCH_DIAG["drop_lt3_" + _wid] += 1
                     elif _act_drop < 5:
                         WATCH_DIAG["drop_3to5"] += 1
+                        WATCH_DIAG["drop_3to5_" + _wid] += 1
                     elif _act_drop < 7:
                         WATCH_DIAG["drop_5to7"] += 1
+                        WATCH_DIAG["drop_5to7_" + _wid] += 1
                     elif _act_drop < 10:
                         WATCH_DIAG["drop_7to10"] += 1
+                        WATCH_DIAG["drop_7to10_" + _wid] += 1
                     else:
                         WATCH_DIAG["drop_ge10"] += 1
+                        WATCH_DIAG["drop_ge10_" + _wid] += 1
                     if p > med * (1 - safe_int(w.get("drop_pct")) / 100.0):
                         WATCH_DIAG["drop_too_small"] += 1
                         continue
@@ -4257,9 +4271,11 @@ def _watchlist_run(items: List[dict], history: dict, state: dict, rules: dict, n
                 prev = state.get(wh)
                 if prev and p >= safe_int(prev.get("price")) * REALERT_MIN_EXTRA_DROP_RATIO:
                     WATCH_DIAG["recently_alerted"] += 1
+                    WATCH_DIAG["recently_alerted_" + _wid] += 1
                     continue
                 if state.get(wh[1:] + "x") or state.get(hashlib.md5(clean.encode()).hexdigest()[:16]):
                     WATCH_DIAG["already_sent_as_deal"] += 1
+                    WATCH_DIAG["already_sent_" + _wid] += 1
                     continue
                 score = (p / mx) if mx else 0.5
                 cands.append((score, it, {"w": w, "wh": wh, "clean": clean, "hs": hs}))
