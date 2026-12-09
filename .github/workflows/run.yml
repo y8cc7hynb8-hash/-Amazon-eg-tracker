@@ -59,8 +59,29 @@ jobs:
             fi
           done
 
+
+  # V52.11: كان تسلسل الحلقة خطوة داخل وظيفة الفحص، و`if: always()` لا يعمل حين تُلغى الوظيفة نفسها
+  # (حدث فعلاً في التشغيل 48157685883: أُلغيت الوظيفة في منتصف فحص فلم تُنفَّذ الخطوة، وتوقفت السلسلة 6 ساعات).
+  # وظيفة منفصلة تعتمد على وظيفة الفحص بـ needs + always تُشغَّل حتى لو أُلغيت أو فشلت، ونتيجة الفحص نفسها تبقى ظاهرة كما هي.
+  chain:
+    needs: [track]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
       - name: Chain next loop (keeps the ~30min cadence alive)
-        if: always()
-        run: gh workflow run run.yml --ref main
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -u
+          repo="${{ github.repository }}"
+          # حارس ضد عاصفة إعادة إرسال: لو فيه تشغيل آخر بدأ في آخر 20 دقيقة، الحلقة حيّة ولا نضيف واحدًا
+          others=$(gh run list -R "$repo" --workflow run.yml --limit 10 --json databaseId,createdAt \
+            -q "[.[] | select(.databaseId != ${{ github.run_id }}) | select((.createdAt | fromdateiso8601) > (now - 1200))] | length" 2>/dev/null || echo 0)
+          echo "other runs started in the last 20 min: ${others:-0}"
+          if [ "${others:-0}" -gt 0 ] 2>/dev/null; then
+            echo "another loop is already running or queued - not chaining"
+            exit 0
+          fi
+          gh workflow run run.yml --ref main -R "$repo"
