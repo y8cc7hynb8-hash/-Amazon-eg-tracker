@@ -4517,6 +4517,7 @@ def main() -> None:
             stores = [s_ for s_ in stores if s_["id"] in SAT_ONLY_STORES]
             BOT_BACKOFF.clear()
         all_raw_items: List[dict] = []
+        KW_RAW: Counter = Counter()   # V52.18: عدّاد قياس فقط لعدد السلع لكل مصدر
         store_diag = {
             st["id"]: {
                 "opened": False, "raw": 0, "unique": 0, "exact_models": 0,
@@ -4559,6 +4560,8 @@ def main() -> None:
             log(f"⚠ خطأ اكتشاف أرخص فين: {e}")
 
         log(f"📦 إجمالي السلع المستخرجة: {len(all_raw_items):,} سلعة.")
+        # V52.18: قياس فقط — كم سلعة تُستخرج من كل مصدر/كلمة بحث، لنعرف هل مصدر التابلت الجديد يصل أصلاً
+        KW_RAW.update(str(_it.get("kw") or "") for _it in all_raw_items)
 
         in_run_by_key = defaultdict(list)
         for it in all_raw_items:
@@ -5191,6 +5194,7 @@ def main() -> None:
                 "ark_discovery": dict(ARK_DISC_DIAG), "tg_leads": dict(TG_LEAD_DIAG), "ark_oracle": dict(ARK_ORACLE_DIAG), "watch": dict(WATCH_DIAG), "browser": dict(BROWSER_DIAG), "browser_used": _BROWSER.get("which", ""),
                 "lowqta": dict(LQ_DIAG),
                 "by_cat": dict(CAT_DIAG),
+                "kw_raw": dict(KW_RAW),
             })
             if BROWSER_FETCH:
                 log(f"🌐 المتصفح ({_BROWSER.get('which', '')}): {dict(BROWSER_DIAG)} | أرخص فين: { {k: v for k, v in ARK_DISC_DIAG.items() if k.startswith(('browser', 's_', 'deals_'))} }")
