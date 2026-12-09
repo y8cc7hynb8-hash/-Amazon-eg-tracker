@@ -54,7 +54,17 @@ jobs:
           RULES_KEY: ${{ secrets.RULES_KEY }}
           WATCHLIST: ${{ secrets.WATCHLIST }}
         run: |
+          # V52.14: لا نبدأ فحصاً جديداً إن لم يبقَ في مهلة الوظيفة (345 دقيقة) متسعٌ لفحص كامل (~35 دقيقة) + هامش.
+          # الفحص الذي يُقتطع عند السقف يجعل الوظيفة "ملغاة"، وتُلغى معها خطواتها؛ بهذا الحارس تنتهي الحلقة بنظافة
+          # فتسلسل الحلقة يعمل دائماً، حتى لو طال فحص واحد عن المعتاد.
+          LOOP_START=$(date +%s)
+          BUDGET_S=$(( 345 * 60 - 2700 ))
           for i in $(seq 1 8); do
+            ELAPSED=$(( $(date +%s) - LOOP_START ))
+            if [ "$ELAPSED" -gt "$BUDGET_S" ]; then
+              echo "===== budget nearly spent after ${ELAPSED}s - stopping before scan $i / 8 so the chain step runs cleanly ====="
+              break
+            fi
             echo "===== Scan $i / 8 - $(date -u '+%Y-%m-%d %H:%M UTC') ====="
             timeout -k 30 2100 python -u tracker.py || echo "scan rc=$? (124=timeout) at $(date -u '+%Y-%m-%d %H:%M UTC')"
             if [ "$i" -lt 8 ]; then
