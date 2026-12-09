@@ -4266,7 +4266,10 @@ def _watchlist_run(items: List[dict], history: dict, state: dict, rules: dict, n
                         WATCH_DIAG["drop_ge10_" + _wid] += 1
                     if p > med * (1 - safe_int(w.get("drop_pct")) / 100.0):
                         WATCH_DIAG["drop_too_small"] += 1
+                        WATCH_DIAG["drop_too_small_" + _wid] += 1
                         continue
+                    # V52.12: عدد المطابقات التي تمرّ عتبة الهبوط الخاصة بهذه القائمة نفسها (measurement only)
+                    WATCH_DIAG["pass_drop_" + _wid] += 1
                 wh = "w" + hashlib.md5(clean.encode()).hexdigest()[:15]
                 prev = state.get(wh)
                 if prev and p >= safe_int(prev.get("price")) * REALERT_MIN_EXTRA_DROP_RATIO:
