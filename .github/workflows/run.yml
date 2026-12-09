@@ -41,7 +41,10 @@ jobs:
           python -m pip install --upgrade pip
           pip install -q requests beautifulsoup4 curl_cffi cloudscraper cryptography
 
-      - name: Scan every ~30 minutes (10 scans per loop)
+      # V52.13: 8 فحوصات في الحلقة بدل 10 — الفحص الواحد صار 36-45 دقيقة بعد نمو عدد السلع (2000-2600)،
+      # فعشر فحوصات ≈ 400 دقيقة تتجاوز مهلة الوظيفة 345 دقيقة فتُقتل الحلقة عند السقف قبل أن تُكمل وتُسلسل.
+      # ثمانية فحوصات ≈ 320 دقيقة تدخل داخل المهلة. الإيقاع (فحص كل ~40 دقيقة) ومعدل الطلبات لم يتغيرا.
+      - name: Scan every ~30 minutes (8 scans per loop)
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           CHAT_ID: ${{ secrets.CHAT_ID }}
@@ -51,10 +54,10 @@ jobs:
           RULES_KEY: ${{ secrets.RULES_KEY }}
           WATCHLIST: ${{ secrets.WATCHLIST }}
         run: |
-          for i in $(seq 1 10); do
-            echo "===== Scan $i / 10 - $(date -u '+%Y-%m-%d %H:%M UTC') ====="
+          for i in $(seq 1 8); do
+            echo "===== Scan $i / 8 - $(date -u '+%Y-%m-%d %H:%M UTC') ====="
             timeout -k 30 2100 python -u tracker.py || echo "scan rc=$? (124=timeout) at $(date -u '+%Y-%m-%d %H:%M UTC')"
-            if [ "$i" -lt 10 ]; then
+            if [ "$i" -lt 8 ]; then
               sleep 1680
             fi
           done
