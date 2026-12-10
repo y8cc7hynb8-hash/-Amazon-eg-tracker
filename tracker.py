@@ -4017,7 +4017,10 @@ def build_dynamic_stores(rules: dict) -> List[dict]:
     _ipad_pg = (safe_int(cursors.get("kwp_ipad"), default=0) % 3) + 1
     cursors["kwp_ipad"] = _ipad_pg
     # V52.16: بحث «ipad» وحده كان يرجّع جرابات وأقلام. «ipad 128gb» يُرجّع أجهزة iPad فعلية (بروب: A16 128GB بأسعار 26,888-28,500).
-    amazon_urls.append((f"https://www.amazon.eg/s?k=ipad+128gb&rh=p_n_pct-off-with-tax%3A10-&s={amz_sort}&page={_ipad_pg}&language=ar_AE", "MOB", "amz_ipad"))
+    # V52.19: مصدر التابلت صار يستخدم ترتيب الصلة الثابت بدل الترتيب المتغيّر: بنفس الطلب الواحد، ترتيب الصلة
+    # أظهر تابلت حقيقية في كل مرة قاسيناه (A16 128GB)، بينما الترتيب المتغيّر أعاد صفحة جرابات (4 مطابقات بمتوسط 1,232).
+    # الفحص اليومي للتابلت يحتاج رؤية نفس الإعلان كل مسحة لتتراكم له 3 أيام رصد، فالترتيب الثابت يخدم ذلك.
+    amazon_urls.append((f"https://www.amazon.eg/s?k=ipad+128gb&rh=p_n_pct-off-with-tax%3A10-&s=exact-aware-popularity-rank&page={_ipad_pg}&language=ar_AE", "MOB", "amz_ipad"))
 
     try:
         _leads = _tg_leads(rules)
