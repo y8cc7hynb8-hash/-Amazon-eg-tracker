@@ -301,8 +301,10 @@ document.addEventListener("click", e => {
 $("#q").addEventListener("input", render);
 $("#sort").addEventListener("change", render);
 
-fetch("data.json?" + Date.now())
-  .then(r => r.json())
+// يقرأ بيانات الموقع الحيّة لما تكون بقت شايلة السلال الجديدة، ويرجع للنسخة المحلية قبل كده
+function load(url){ return fetch(url + "?" + Date.now()).then(r => r.ok ? r.json() : Promise.reject()); }
+load("../data.json").then(j => (j && Array.isArray(j.collecting)) ? j : Promise.reject())
+  .catch(() => load("data.json"))
   .then(j => { D = j; $("#up").textContent = "آخر تحديث " + ago(j.generated); setup(); })
   .catch(() => { $("#main").innerHTML = '<div class="empty">تعذر تحميل البيانات</div>'; });
 </script>
