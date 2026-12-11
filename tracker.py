@@ -5187,6 +5187,13 @@ def main() -> None:
         try:
             _stats = load_json(STATS_FILE)
             _runs = _stats.get("runs", []) if isinstance(_stats, dict) else []
+            # V52.20: عيّنة قصيرة (حتى 6) من صفحة التابلت: العنوان والسعر وهل هي موديل مطابق — قياس فقط.
+            # الغرض: القرار التالي بشأن مصدر التابلت يُبنى على ما يرجّعه فعلاً، بدل التخمين من عدّاد فارغ.
+            try:
+                _tab_sample = [{"t": str(_it.get("title") or "")[:70], "p": _it.get("price"), "m": bool(_it.get("exact_model"))}
+                               for _it in (all_raw_items or []) if str(_it.get("kw") or "") == "amz_ipad"][:6]
+            except Exception:
+                _tab_sample = []
             _runs.append({
                 "ts": now, "run": rules.get("run_counter", 0), "sent": total_sent,
                 "stores": {sid_: {"opened": d_["opened"], "raw": d_["raw"], "unique": d_["unique"], "exact": d_["exact_models"],
@@ -5198,6 +5205,7 @@ def main() -> None:
                 "lowqta": dict(LQ_DIAG),
                 "by_cat": dict(CAT_DIAG),
                 "kw_raw": dict(KW_RAW),
+                "tablet_sample": _tab_sample,
             })
             if BROWSER_FETCH:
                 log(f"🌐 المتصفح ({_BROWSER.get('which', '')}): {dict(BROWSER_DIAG)} | أرخص فين: { {k: v for k, v in ARK_DISC_DIAG.items() if k.startswith(('browser', 's_', 'deals_'))} }")
