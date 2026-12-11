@@ -88,9 +88,22 @@ def _hist_stats(history: Dict[str, Any], link: str, now: int) -> Dict[str, Any]:
         if ts >= cutoff and pr > 0:
             by_day[ts // DAY] = pr
     if len(by_day) < 2:
-        return {"obs_days": len(by_day)}
+        return {"obs_days": len(by_day), "days": len(by_day)}
     vals = sorted(by_day.values())
-    return {"obs_days": len(vals), "avg": int(round(sum(vals) / len(vals))), "min": vals[0], "max": vals[-1]}
+    # V52.25: نضيف الوسيط وعدد القراءات وآخر القراءات كما شفناها بالترتيب (من غير ملء أي يوم ناقص)
+    _n = 0
+    _raw: List[int] = []
+    for p in pts:
+        try:
+            ts, pr = int(p[0]), int(p[1])
+        except Exception:
+            continue
+        if ts >= cutoff and pr > 0:
+            _n += 1
+            _raw.append(pr)
+    _med = vals[len(vals) // 2] if len(vals) % 2 else int(round((vals[len(vals) // 2 - 1] + vals[len(vals) // 2]) / 2))
+    return {"obs_days": len(vals), "days": len(vals), "n": _n, "med": _med, "spark": _raw[-16:],
+            "avg": int(round(sum(vals) / len(vals))), "min": vals[0], "max": vals[-1]}
 
 
 def _label_from_key(k: str) -> str:
@@ -224,7 +237,29 @@ def build_site_data(state: dict, history: dict, market_index: dict, possible: Di
     compare.sort(key=lambda c: c["gap_pct"], reverse=True)
     compare = compare[:MAX_COMPARE]
 
-    return {"generated": now, "cat_labels": CAT_LABELS, "deals": deals, "possible": poss, "compare": compare, "health": _health()}
+    # V52.25: سلال منفصلة كما طلب المستخدم (11 ديسمبر) — عرض على الموقع فقط، ولا تغيّر أي شيء يُرسل لتيليجرام:
+    # «الخصم المكتوب أكبر من الحقيقي»، «لسه بنجمع تاريخه» (أقل من 3 أيام رصد)، والباقي «محتاج مراجعة».
+    inflated: List[dict] = []
+    collecting: List[dict] = []
+    review: List[dict] = []
+    for p in poss:
+        why = str(p.get("why") or "")
+        h = p.get("hist") if isinstance(p.get("hist"), dict) else {}
+        _d = int(h.get("days") or h.get("obs_days") or 0)
+        if "السعر القديم مشكوك" in why:
+            inflated.append(p)
+        elif 0 < _d < 3:
+            collecting.append(p)
+        else:
+            review.append(p)
+    for d in deals:
+        h = d.get("hist") if isinstance(d.get("hist"), dict) else {}
+        _d = int(h.get("days") or h.get("obs_days") or 0)
+        if 0 < _d < 3:
+            collecting.append(d)
+
+    return {"generated": now, "cat_labels": CAT_LABELS, "deals": deals, "possible": poss, "compare": compare,
+            "collecting": collecting[:200], "inflated": inflated[:200], "review": review[:300], "health": _health()}
 
 
 def export_site(state: dict, history: dict, market_index: dict, possible: Dict[str, dict]) -> bool:
