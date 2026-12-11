@@ -32,7 +32,7 @@ a{color:inherit}
 /* ---------- stat tiles ---------- */
 .stats{display:flex;gap:8px;overflow-x:auto;padding:12px 14px 4px;scrollbar-width:none}
 .stats::-webkit-scrollbar{display:none}
-.tile{flex:0 0 auto;min-width:104px;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:10px 12px;text-align:center;cursor:pointer}
+.tile{flex:0 0 auto;min-width:92px;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:10px 12px;text-align:center;cursor:pointer}
 .tile b{display:block;font-size:20px;line-height:1.1;color:var(--green)}
 .tile.w b{color:var(--amber)}
 .tile span{display:block;font-size:11px;color:var(--mut);margin-top:3px}
@@ -111,7 +111,7 @@ footer{padding:14px 14px 40px;font-size:11.5px;color:var(--mut);text-align:cente
 
 <header class="top">
   <div class="brand">
-    <h1>رادار العروض</h1>
+    <h1>رادار العروض <span style="font-size:10.5px;font-weight:600;background:#1f6b50;padding:2px 7px;border-radius:999px;vertical-align:middle">نسخة تجريبية</span></h1>
     <span class="up" id="up"></span>
   </div>
   <p class="tagline">أسعار المتاجر المصرية، ومتى تكون النزلة حقيقية فعلًا</p>
@@ -159,6 +159,18 @@ const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({"&":"&amp
 const fmt = n => Number(n || 0).toLocaleString("en-US");
 const safe = u => /^https?:\/\//i.test(u || "") ? u : "#";
 const STORE = {amazon:"أمازون",noon:"نون","2b":"2B",raneen:"رنين",jumia:"جوميا",carrefour:"كارفور",cairosales:"كايرو سيلز",dream2000:"دريم 2000",arkhasfeen:"أرخص فين"};
+function storeName(s){
+  const t = String(s || "");
+  if (/أمازون|Amazon/i.test(t)) return "أمازون";
+  if (/نون|noon/i.test(t)) return "نون";
+  if (/كارفور|carrefour/i.test(t)) return "كارفور";
+  if (/كايرو|cairo/i.test(t)) return "كايرو سيلز";
+  if (/دريم|dream/i.test(t)) return "دريم 2000";
+  if (/جوميا|jumia/i.test(t)) return "جوميا";
+  if (/رنين|raneen/i.test(t)) return "رنين";
+  if (/2B/i.test(t)) return "2B";
+  return t.replace(/\s*\([^)]*\)\s*/g, "").trim();
+}
 
 let D = null, cat = "";
 
@@ -192,7 +204,7 @@ function refLine(h, price){
   return '<div class="ref">وسيط سعرنا (' + h.days + ' يوم): <b>' + fmt(h.med) + '</b> · أقل ' + fmt(h.min) + ' · ' + txt + '</div>';
 }
 function card(x, kind){
-  const store = STORE[x.store] || x.store || "";
+  const store = storeName(x.store);
   const was = (x.ref && x.ref > x.price) ? '<div class="was">قبل: <s>' + fmt(x.ref) + '</s> · وفر ' + x.save_pct + '%</div>'
             : (x.old && x.old > x.price) ? '<div class="was">مكتوب قبل الخصم: <s>' + fmt(x.old) + '</s> · ' + x.drop_pct + '%</div>' : "";
   const tag = kind === "verified" ? '<span class="tag g">متحقق</span>'
@@ -211,14 +223,21 @@ function card(x, kind){
 }
 function cmpCard(c){
   const best = c.rows[0].price;
-  const rows = c.rows.map(r => '<tr><td>' + esc(STORE[r.store] || r.store) + '</td><td class="' + (r.price === best ? "best" : "") + '">' + fmt(r.price) + ' ج.م</td><td class="ago">' + ago(r.ts) + '</td><td><a href="' + esc(safe(r.link)) + '" target="_blank" rel="noopener">فتح</a></td></tr>').join("");
+  const rows = c.rows.map(r => '<tr><td>' + esc(storeName(r.store) || r.store) + '</td><td class="' + (r.price === best ? "best" : "") + '">' + fmt(r.price) + ' ج.م</td><td class="ago">' + ago(r.ts) + '</td><td><a href="' + esc(safe(r.link)) + '" target="_blank" rel="noopener">فتح</a></td></tr>').join("");
   return '<article class="cmp"><h3>' + esc(c.label) + '</h3><span class="gap">فرق ' + c.gap_pct + '% = ' + fmt(c.gap) + ' ج.م</span><table>' + rows + '</table></article>';
 }
 
+const SHOWN = {};
+const PAGE = 18;
 function section(id, title, pill, pillCls, meaning, items, kind){
+  const shown = SHOWN[id] || PAGE;
+  const visible = items.slice(0, shown);
+  const more = items.length > visible.length
+    ? '<div style="padding:10px 0 4px"><button class="chip" data-more="' + id + '" style="width:100%;padding:10px">عرض ' + Math.min(PAGE, items.length - visible.length) + ' كمان من ' + fmt(items.length) + '</button></div>'
+    : "";
   return '<section id="' + id + '"><div class="shead"><h2>' + title + '</h2><span class="pill ' + pillCls + '">' + pill + '</span></div>'
     + (meaning ? '<p class="meaning">' + meaning + '</p>' : '')
-    + '<div class="list">' + (items.length ? items.map(x => kind === "compare" ? cmpCard(x) : card(x, kind)).join("") : '<div class="empty">لا يوجد شيء في هذا القسم الآن</div>') + '</div></section>';
+    + '<div class="list">' + (visible.length ? visible.map(x => kind === "compare" ? cmpCard(x) : card(x, kind)).join("") : '<div class="empty">لا يوجد شيء في هذا القسم الآن</div>') + '</div>' + more + '</section>';
 }
 
 function filtered(list){
@@ -264,6 +283,8 @@ function setup(){
 document.addEventListener("click", e => {
   const tile = e.target.closest("[data-go]");
   if (tile) { const el = document.getElementById(tile.dataset.go); if (el) el.scrollIntoView({behavior:"smooth", block:"start"}); return; }
+  const more = e.target.closest("[data-more]");
+  if (more) { SHOWN[more.dataset.more] = (SHOWN[more.dataset.more] || PAGE) + PAGE; render(); return; }
   const chip = e.target.closest(".chip");
   if (chip) {
     document.querySelectorAll(".chip").forEach(c => c.classList.remove("on"));
