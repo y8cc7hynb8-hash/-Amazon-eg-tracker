@@ -4263,10 +4263,16 @@ def _watchlist_run(items: List[dict], history: dict, state: dict, rules: dict, n
                         WATCH_DIAG["wl_excl_" + _wid0] += 1
                     else:
                         WATCH_DIAG[f"wl_g{_gi_}_" + _wid0] += 1
+                        # V52.23: قياس فقط على عنوان السلعة — هل فيه كلمة iPad بحروف لاتينية أم لا.
+                        # الغرض: التمييز بين «شرط ثانٍ يحتاج كلمة بأحرف لاتينية» و«شرط ثانٍ يحتاج كلمة موديل أخرى».
+                        if _wid0 == "ipad" and _gi_ == 1:
+                            WATCH_DIAG["g1_latin" if "ipad" in tn else "g1_nolatin"] += 1
                     continue
                 # V52.12: قياس فقط — فصل العدّادات لكل قائمة متابعة على حدة (المطابقات، تحت الأرضية، فوق السقف)
                 # لأن العدّاد المشترك out_of_price_range كان يخلط بين الأرضية والسقف ولا يفرّق بين قائمة وأخرى.
                 _wid = str(w.get("id", "w"))
+                if _wid == "ipad":
+                    WATCH_DIAG["m_latin" if "ipad" in tn else "m_nolatin"] += 1
                 WATCH_DIAG["matched_" + _wid] += 1
                 WATCH_DIAG["psum_" + _wid] += p
                 mn, mx = safe_int(w.get("min")), safe_int(w.get("max"))
