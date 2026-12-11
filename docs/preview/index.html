@@ -32,7 +32,7 @@ a{color:inherit}
 /* ---------- stat tiles ---------- */
 .stats{display:flex;gap:8px;overflow-x:auto;padding:12px 14px 4px;scrollbar-width:none}
 .stats::-webkit-scrollbar{display:none}
-.tile{flex:0 0 auto;min-width:92px;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:10px 12px;text-align:center;cursor:pointer}
+.tile{flex:0 0 auto;min-width:86px;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:10px 12px;text-align:center;cursor:pointer}
 .tile b{display:block;font-size:20px;line-height:1.1;color:var(--green)}
 .tile.w b{color:var(--amber)}
 .tile span{display:block;font-size:11px;color:var(--mut);margin-top:3px}
@@ -215,11 +215,12 @@ function card(x, kind){
             : kind === "collecting" ? '<span class="tag b">لسه بنجمع تاريخه</span>'
             : '<span class="tag w">محتاج مراجعة</span>';
   const why = x.why ? '<span class="tag">' + esc(x.why) + '</span>' : "";
-  const own = (x.own && x.own.days) ? '<div class="ref">أقل من وسيطه هو بـ ' + x.own.drop + '% · رصدنا ' + x.own.days + ' يوم</div>' : "";
+  const ownOk = !!(x.own && x.own.days >= 3);
+  const own = ownOk ? '<div class="ref">أقل من وسيطه هو بـ ' + x.own.drop + '% · رصدنا ' + x.own.days + ' يوم</div>' : "";
   return '<article class="card">' + thumb(x.img) + '<div class="body">'
     + '<p class="title">' + esc(x.title) + '</p>'
     + '<div class="price">' + fmt(x.price) + '<small>ج.م</small></div>'
-    + was + own + refLine(x.hist, x.price) + spark(x.hist)
+    + was + (ownOk ? own : refLine(x.hist, x.price)) + spark(x.hist)
     + '<div class="meta">' + tag + (store ? '<span class="tag">' + esc(store) + '</span>' : '') + why
     + '<span class="ago">' + ago(x.ts) + '</span></div>'
     + '<a class="open" href="' + esc(safe(x.link)) + '" target="_blank" rel="noopener">فتح المنتج</a>'
