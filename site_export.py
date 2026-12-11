@@ -88,7 +88,16 @@ def _hist_stats(history: Dict[str, Any], link: str, now: int) -> Dict[str, Any]:
         if ts >= cutoff and pr > 0:
             by_day[ts // DAY] = pr
     if len(by_day) < 2:
-        return {"obs_days": len(by_day), "days": len(by_day)}
+        # V52.25: حتى مع يوم واحد نرجّع عدد القراءات، والواجهة تقول «مش كفاية» بدل ما تعرض رقمًا مبنيًا على بيانات رقيقة
+        _n1 = 0
+        for p in pts:
+            try:
+                ts, pr = int(p[0]), int(p[1])
+            except Exception:
+                continue
+            if ts >= cutoff and pr > 0:
+                _n1 += 1
+        return {"obs_days": len(by_day), "days": len(by_day), "n": _n1}
     vals = sorted(by_day.values())
     # V52.25: نضيف الوسيط وعدد القراءات وآخر القراءات كما شفناها بالترتيب (من غير ملء أي يوم ناقص)
     _n = 0
