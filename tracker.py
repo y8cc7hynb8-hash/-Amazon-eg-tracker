@@ -4214,12 +4214,20 @@ def _wl_load() -> List[dict]:
         return []
 
 
-def _wl_match(w: dict, title_n: str) -> bool:
-    for grp in w.get("all", []):
+def _wl_match_detail(w: dict, title_n: str) -> Tuple[bool, int, bool]:
+    """V52.22: قياس فقط — يرجع (هل طابقت؟، رقم أول مجموعة شروط فشلت أو -1، هل أوقفتها قائمة الاستبعاد؟).
+    الأرقام فقط تُسجَّل في stats.json، ولا يُكتب أي محتوى من قواعد المتابعة."""
+    for i, grp in enumerate(w.get("all", [])):
         alts = grp if isinstance(grp, list) else [grp]
         if not any(_wl_norm(str(a)) in title_n for a in alts):
-            return False
-    return not any(_wl_norm(str(n)) in title_n for n in w.get("none", []))
+            return (False, i, False)
+    if any(_wl_norm(str(n)) in title_n for n in w.get("none", [])):
+        return (False, -1, True)
+    return (True, -1, False)
+
+
+def _wl_match(w: dict, title_n: str) -> bool:
+    return _wl_match_detail(w, title_n)[0]
 
 
 def _watchlist_run(items: List[dict], history: dict, state: dict, rules: dict, now: int) -> int:
@@ -4245,8 +4253,16 @@ def _watchlist_run(items: List[dict], history: dict, state: dict, rules: dict, n
             clean = link.split("?")[0].rstrip("/").lower()
             if clean in seen_links:
                 continue
+            if "ايباد" in tn or "ipad" in tn:
+                WATCH_DIAG["ipadish"] += 1   # V52.22: قياس فقط — كم سلعة تابلت مرّت على الفحص أصلاً
             for w in wl:
-                if not _wl_match(w, tn):
+                _ok_, _gi_, _nx_ = _wl_match_detail(w, tn)
+                if not _ok_:
+                    _wid0 = str(w.get("id", "w"))
+                    if _nx_:
+                        WATCH_DIAG["wl_excl_" + _wid0] += 1
+                    else:
+                        WATCH_DIAG[f"wl_g{_gi_}_" + _wid0] += 1
                     continue
                 # V52.12: قياس فقط — فصل العدّادات لكل قائمة متابعة على حدة (المطابقات، تحت الأرضية، فوق السقف)
                 # لأن العدّاد المشترك out_of_price_range كان يخلط بين الأرضية والسقف ولا يفرّق بين قائمة وأخرى.
