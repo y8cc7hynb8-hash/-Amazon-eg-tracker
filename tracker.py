@@ -4237,6 +4237,9 @@ def _watchlist_run(items: List[dict], history: dict, state: dict, rules: dict, n
             p = safe_int(it.get("price"))
             link = str(it.get("link") or "")
             if p <= 0 or not link.startswith("http") or it.get("via_proxy"):
+                # V52.21: قياس فقط — كم سلعة يستبعدها فحص المتابعة لأنها جاءت من صفحة بروكسي/كاش (قد تكون قديمة).
+                if it.get("via_proxy"):
+                    WATCH_DIAG["skipped_proxy"] += 1
                 continue
             tn = _wl_norm(str(it.get("title") or ""))
             clean = link.split("?")[0].rstrip("/").lower()
@@ -5190,7 +5193,7 @@ def main() -> None:
             # V52.20: عيّنة قصيرة (حتى 6) من صفحة التابلت: العنوان والسعر وهل هي موديل مطابق — قياس فقط.
             # الغرض: القرار التالي بشأن مصدر التابلت يُبنى على ما يرجّعه فعلاً، بدل التخمين من عدّاد فارغ.
             try:
-                _tab_sample = [{"t": str(_it.get("title") or "")[:70], "p": _it.get("price"), "m": bool(_it.get("exact_model"))}
+                _tab_sample = [{"t": str(_it.get("title") or "")[:70], "p": _it.get("price"), "m": bool(_it.get("exact_model")), "x": bool(_it.get("via_proxy"))}
                                for _it in (all_raw_items or []) if str(_it.get("kw") or "") == "amz_ipad"][:6]
             except Exception:
                 _tab_sample = []
