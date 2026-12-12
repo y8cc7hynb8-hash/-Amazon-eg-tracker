@@ -4800,7 +4800,7 @@ def main() -> None:
                         pass
                     try:   # V49.1: «عروض محتملة» — كل ما يبدو خصمًا ولم يمر، مع سبب الرفض ظاهرًا، للمراجعة اليدوية (لا يُرسل لتيليجرام أبدًا)
                         _why_ar = {"no_real_proof": "من غير مرجع من عندنا", "fake_inflated_old_price": "السعر القديم مشكوك — يمكن مبالغ فيه",
-                                   "low_product_rating": "تقييم المنتج على المتجر واطي", "competitor_is_cheaper_or_equal": "لقيناه في متجر تاني بنفس السعر أو أرخص"}.get(reason)
+                                   "low_product_rating": "تقييم المشترين واطي", "competitor_is_cheaper_or_equal": "لقيناه في متجر تاني بنفس السعر أو أرخص"}.get(reason)
                         if _why_ar and it.get("old", 0) > it["price"] > 0 and len(SITE_POSSIBLE) < 1500:
                             _dp = round((it["old"] - it["price"]) / it["old"] * 100)
                             if 10 <= _dp <= 90:
