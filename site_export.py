@@ -221,7 +221,7 @@ def build_site_data(state: dict, history: dict, market_index: dict, possible: Di
     # نسبة خصمها المكتوبة صفر، فكانت بتنزل آخر القائمة وتختفي عند سقف العرض — وده كان بيخالف طلب المستخدم
     # إنها تظهر للمراجعة. بنحجز لها مكان قبل الباقي، الأحدث أولاً.
     _noref = sorted(
-        (p for p in _rest if (p.get("old") in (0, None)) and str(p.get("why") or "") and
+        (p for p in _rest if str(p.get("why") or "") and
          ("بلا مرجع" in str(p.get("why")) or "تعذر التحقق من صفحة المنتج" in str(p.get("why")) or "لم نتأكد من أرخص سعر" in str(p.get("why")))),
         key=lambda p: -safe_ts(p.get("ts")), reverse=False)[:POSSIBLE_NOREF_CAP]
     _noref_ids = {id(p) for p in _noref}
