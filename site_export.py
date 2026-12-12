@@ -18,7 +18,7 @@ SITE_POSSIBLE_MAX_AGE_H = float(os.environ.get("SITE_POSSIBLE_MAX_AGE_H", "24") 
 MAX_DEALS = 400
 MAX_POSSIBLE = 1500
 POSSIBLE_OWN_CAP = 300     # V51.8: مجموعة «سعرها أقل من وسيطها التاريخي» تأتي أولاً
-POSSIBLE_TOTAL_CAP = 500
+POSSIBLE_TOTAL_CAP = 800   # V52.24: رفعه المستخدم (11 ديسمبر) ليرى عروض «بلا مرجع» قبل أن تدور خارج النافذة. يُقاس ثم يُستقر على رقم
 MAX_COMPARE = 150
 COMPARE_MAX_AGE = 72 * 3600
 

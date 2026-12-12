@@ -205,6 +205,40 @@ def _img_key(link: str) -> str:
     return str(link or "").lower().split("?")[0].rstrip("/")
 
 
+def _add_possible(link: str, title: str, store: str, cat: str, price: int, old: int, why: str,
+                  rating: float = 0.0, reviews: int = 0, now: int = 0) -> bool:
+    """V52.24 (قرار المستخدم 11 ديسمبر): كل عرض بلا مرجع مستقل يذهب إلى تبويب «عروض محتملة» بدل تيليجرام.
+    المرجع المستقل = تاريخ سعر محفوظ لنا لنفس الإعلان، أو مقارنة مع متجر آخر. لا شيء هنا يُرسل لتيليجرام."""
+    try:
+        clean = _img_key(link)
+        price = safe_int(price)
+        old = safe_int(old)
+        if not clean or price <= 0 or not str(title or "").strip():
+            return False
+        if len(SITE_POSSIBLE) >= 1500:
+            return False
+        _dp = round((old - price) / old * 100) if old > price > 0 else 0
+        _e = SITE_POSSIBLE.get(clean)
+        if _e is not None:
+            _e["price"] = price
+            _e["ts"] = now or _e.get("ts", 0)
+            _e["why"] = why
+            if old > price:
+                _e["old"] = old
+                _e["drop_pct"] = _dp
+            return True
+        SITE_POSSIBLE[clean] = {
+            "id": hashlib.md5(clean.encode()).hexdigest()[:8],
+            "title": str(title), "store": str(store or ""), "cat": str(cat or "GEN"),
+            "price": price, "old": old if old > price else 0, "drop_pct": _dp,
+            "link": str(link), "ts": now, "rating": safe_float(rating), "reviews": safe_int(reviews),
+            "why": why, "img": SITE_IMG.get(_img_key(link), ""),
+        }
+        return True
+    except Exception:
+        return False
+
+
 def _note_img(link: str, url: str) -> None:
     try:
         if link and url and str(url).startswith("http") and len(SITE_IMG) < 20000:
@@ -5020,6 +5054,12 @@ def main() -> None:
                         cand["price_via_listing"] = True
                         diag["reject_reasons"]["listing_price_fallback_used"] += 1
                 if own_p <= 0:
+                    # V52.24: تعذر التحقق من صفحة المنتج -> تبويب المحتملة بسعر صفحة القائمة وملاحظة واضحة (قرار المستخدم)
+                    if _add_possible(clean_link, cand.get("title", ""), cand.get("store", ""), cand.get("category", "GEN"),
+                                     cand.get("price", 0), cand.get("old", 0),
+                                     "تعذر التحقق من صفحة المنتج — السعر من صفحة القائمة", cand.get("rating", 0),
+                                     cand.get("reviews", 0), now):
+                        diag["reject_reasons"]["page_unreachable_to_possible"] += 1
                     diag["reject_reasons"]["own_page_unreachable"] += 1
                     continue
                 if own_p >= cand["price"] * 1.03:
@@ -5042,6 +5082,11 @@ def main() -> None:
                 # فحص «أرخص فين»: سعر أرخص موثوق لنفس الموديل في أي محل يغطيه المجمّع -> رفض فوري
                 if ark_p < 0:
                     # فشل استعلام أرخص فين = غير معروف: لا نرسل، ونعيد المحاولة في الجولة التالية
+                    # V52.24 (طلبه 11 ديسمبر: أرخص فين خطوة لا شرط): لا يُسقط العرض بصمت — يظهر في تبويب المحتملة بملاحظته
+                    _add_possible(clean_link, cand.get("title", ""), cand.get("store", ""), cand.get("category", "GEN"),
+                                  cand.get("price", 0), cand.get("old", 0),
+                                  "لم نتأكد من أرخص سعر في السوق (استعلام أرخص فين فشل)", cand.get("rating", 0),
+                                  cand.get("reviews", 0), now)
                     diag["reject_reasons"]["arkhasfeen_unknown_deferred"] += 1
                     continue
                 if cand.get("ark_disc"):
@@ -5099,21 +5144,28 @@ def main() -> None:
                         continue
 
                 # القبول بدون منافس مباشر مسموح فقط للتاريخ القوي أو متوسط السوق القوي (وليس لخصم مشطوب غير مثبت)
-                if "يشترط إثبات مباشر" not in cand["deal_type"]:
+                # V52.24: تيليجرام لا يخرج منه إلا عرض له مرجع مستقل: تاريخ سعر محفوظ لنا لهذا الإعلان، أو مقارنة مع متجر آخر.
+                if cand["deal_type"] in ("أرخص من المنافسين", "أرخص من المنافسين (تحقق مباشر)", "هبوط تاريخي صامت موثق"):
                     diag["accepted"] += 1
                     _accept(cand)
+                elif "يشترط إثبات مباشر" not in cand["deal_type"]:
+                    # «أقل من متوسط سعر السوق للموديل»: مرجع سوقي لا يخص هذا الإعلان -> تبويب المحتملة (قرار المستخدم)
+                    if _add_possible(clean_link, cand.get("title", ""), cand.get("store", ""), cand.get("category", "GEN"),
+                                     cand.get("price", 0), cand.get("old", 0),
+                                     "أقل من متوسط سعر الموديل بالسوق — بلا مرجع خاص بهذا الإعلان", cand.get("rating", 0),
+                                     cand.get("reviews", 0), now):
+                        diag["reject_reasons"]["model_avg_to_possible"] += 1
                 else:
                     # خصم مشطوب: يُقبل فقط إذا أكدت صفحة المتجر الحية السعر الحالي والسعر المشطوب معاً
                     if own_old_p >= cand["price"] * 1.10 and own_old_p >= safe_int(cand.get("old")) * 0.85:
                         disc_live = round((own_old_p - cand["price"]) / own_old_p * 100)
                         if disc_live <= MAX_REALISTIC_DISC:
-                            cand["deal_type"] = "خصم موثق من صفحة المتجر (تحقق مباشر)"
-                            cand["ref_price"] = own_old_p
-                            cand["saving_pct"] = disc_live
-                            cand["live_verified"] = True
-                            cand["conf_score"] = min(cand["conf_score"], 75)
-                            diag["accepted"] += 1
-                            _accept(cand)
+                            # V52.24: الخصم المشطوب وحده ليس مرجعاً مستقلاً -> تبويب المحتملة، لا تيليجرام (قرار المستخدم 11 ديسمبر)
+                            if _add_possible(clean_link, cand.get("title", ""), cand.get("store", ""), cand.get("category", "GEN"),
+                                             cand.get("price", 0), own_old_p,
+                                             "خصم من صفحة المتجر بلا مرجع مستقل (لا تاريخ سعر لنا ولا مقارنة متجر)",
+                                             cand.get("rating", 0), cand.get("reviews", 0), now):
+                                diag["reject_reasons"]["strike_only_to_possible"] += 1
                             continue
                     diag["reject_reasons"]["unverified_discount_rejected"] += 1
 
