@@ -18,6 +18,7 @@ SITE_POSSIBLE_MAX_AGE_H = float(os.environ.get("SITE_POSSIBLE_MAX_AGE_H", "24") 
 MAX_DEALS = 400
 MAX_POSSIBLE = 1500
 POSSIBLE_OWN_CAP = 300     # V51.8: مجموعة «سعرها أقل من وسيطها التاريخي» تأتي أولاً
+POSSIBLE_NOREF_CAP = 250   # V52.24b: مكان محجوز للعروض اللي بلا مرجع (تظهر للمراجعة بدل ما تختفي آخر القائمة)
 POSSIBLE_TOTAL_CAP = 800   # V52.24: رفعه المستخدم (11 ديسمبر) ليرى عروض «بلا مرجع» قبل أن تدور خارج النافذة. يُقاس ثم يُستقر على رقم
 MAX_COMPARE = 150
 COMPARE_MAX_AGE = 72 * 3600
@@ -216,7 +217,16 @@ def build_site_data(state: dict, history: dict, market_index: dict, possible: Di
     _own = sorted((p for p in _fresh if isinstance(p.get("own"), dict)), key=lambda p: (-int(p["own"].get("drop") or 0), -int(p["own"].get("days") or 0)))[:POSSIBLE_OWN_CAP]
     _own_ids = {id(p) for p in _own}
     _rest = [p for p in _fresh if id(p) not in _own_ids]   # (مرتبة أصلاً بنسبة الخصم المكتوب)
-    poss = (_own + _rest)[:POSSIBLE_TOTAL_CAP]
+    # V52.24b: العروض اللي جاية من مسارات «بلا مرجع» (صفحة تعذّر التحقق منها، خصم مشطوب، متوسط موديل، أرخص فين فشل)
+    # نسبة خصمها المكتوبة صفر، فكانت بتنزل آخر القائمة وتختفي عند سقف العرض — وده كان بيخالف طلب المستخدم
+    # إنها تظهر للمراجعة. بنحجز لها مكان قبل الباقي، الأحدث أولاً.
+    _noref = sorted(
+        (p for p in _rest if (p.get("old") in (0, None)) and str(p.get("why") or "") and
+         ("بلا مرجع" in str(p.get("why")) or "تعذر التحقق من صفحة المنتج" in str(p.get("why")) or "لم نتأكد من أرخص سعر" in str(p.get("why")))),
+        key=lambda p: -safe_ts(p.get("ts")), reverse=False)[:POSSIBLE_NOREF_CAP]
+    _noref_ids = {id(p) for p in _noref}
+    _rest2 = [p for p in _rest if id(p) not in _noref_ids]
+    poss = (_own + _noref + _rest2)[:POSSIBLE_TOTAL_CAP]
     for p in poss:
         p["cat"] = site_cat(p.get("title", ""), p.get("cat") or "GEN")
         p["hist"] = _hist_stats(history, p.get("link", ""), now)
