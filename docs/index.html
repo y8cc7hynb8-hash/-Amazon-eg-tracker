@@ -64,7 +64,7 @@ footer{padding:8px 12px 24px;font-size:12px;color:var(--mut)}
 <div class="chips" id="chips"></div>
 <div id="info"></div>
 <div id="out" class="grid"></div>
-<footer>الأسعار وقت الفحص وممكن تتغير. الصور من المتاجر. هذه الصفحة خاصة بالمستخدم.</footer>
+<footer>الأسعار وقت الفحص وممكن تتغير. الصور من المتاجر. الصفحة دي خاصة بالمستخدم.</footer>
 <script>
 const $=s=>document.querySelector(s);
 const esc=s=>String(s==null?"":s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -76,19 +76,19 @@ function ago(ts){const m=Math.max(0,Math.round((Date.now()/1000-ts)/60));if(m<60
 function via(d){if(d.via==="lowqta")return'<span class="tag w">السعر مؤكد عبر لقطة'+(d.src_age_h!=null?" (مراجعة منذ "+Math.round(d.src_age_h)+" س)":"")+"</span>";
  if(d.via==="listing")return'<span class="tag w">من صفحة القائمة (صفحة المنتج محجوبة)</span>';
  if(d.via==="ark")return'<span class="tag w">مؤكد عبر أرخص فين</span>';
- if(d.via==="own_page")return'<span class="tag v">مفحوص من صفحة المتجر</span>';return""}
+ if(d.via==="own_page")return'<span class="tag v">اتأكد من صفحة المتجر</span>';return""}
 function img(u){return u?'<img loading="lazy" referrerpolicy="no-referrer" src="'+esc(u)+'" onerror="this.outerHTML=\'<div class=ph>بدون صورة</div>\'">':'<div class="ph">بدون صورة</div>'}
-function histLine(h,price){if(!h||!h.avg)return h&&h.obs_days?'<div class="m">تاريخنا: '+h.obs_days+' يوم رصد فقط (لا يكفي لمتوسط)</div>':"";
+function histLine(h,price){if(!h||!h.avg)return h&&h.obs_days?'<div class="m">عندنا '+h.obs_days+' يوم رصد بس — مش كفاية نحسب متوسط</div>':"";
  const diff=Math.round((h.avg-price)/h.avg*100);
- return'<div class="m">متوسط تاريخنا ('+h.obs_days+' يوم): '+fmt(h.avg)+' (أدنى '+fmt(h.min)+' / أعلى '+fmt(h.max)+') — '+(diff>0?"أرخص من المتوسط بـ"+diff+"%":diff<0?"أغلى من المتوسط بـ"+(-diff)+"%":"قريب من المتوسط")+"</div>"}
+ return'<div class="m">وسيط سعرنا ('+h.obs_days+' يوم): '+fmt(h.avg)+' (أقل '+fmt(h.min)+' / أعلى '+fmt(h.max)+') — '+(diff>0?"أرخص من الوسيط بـ"+diff+"%":diff<0?"أغلى من الوسيط بـ"+(-diff)+"%":"قريب من الوسيط")+"</div>"}
 function dealCard(d){
  const sv=d.ref>d.price?'<div class="o">قبل: <s>'+fmt(d.ref)+"</s> — وفر "+d.save_pct+"%"+(d.dtype?" ("+esc(d.dtype)+")":"")+"</div>":"";
  const rt=d.rating>=3.7?"⭐ "+d.rating+(d.reviews?" ("+fmt(d.reviews)+")":""):"";
  return'<div class="card">'+img(d.img)+'<div class="b"><p class="t">'+esc(d.title)+'</p><div class="p">'+fmt(d.price)+' ج.م</div>'+sv+histLine(d.hist,d.price)+
  '<div class="m"><span class="tag">'+esc(d.store)+'</span>'+via(d)+'</div><div class="m">'+ago(d.ts)+" "+rt+' · #'+esc(d.id)+'</div><a class="go" href="'+esc(safeUrl(d.link))+'">فتح المنتج</a></div></div>'}
 function possCard(d){
- return'<div class="card">'+img(d.img)+'<div class="b"><p class="t">'+esc(d.title)+'</p><div class="p" style="color:#b25e00">'+fmt(d.price)+' ج.م</div>'+(d.own?'<div class="o"><b>أقل من وسيطه الخاص بـ '+d.own.drop+'%</b> — الوسيط '+fmt(d.own.med)+(d.own.p25?' (المعتاد '+fmt(d.own.p25)+' – '+fmt(d.own.med)+')':'')+' · أقل سعر '+fmt(d.own.min)+' · رصدنا '+d.own.days+' يوم</div>':'')+(d.old>d.price?'<div class="o">السعر المكتوب قبل الخصم: <s>'+fmt(d.old)+"</s> — خصم ظاهر "+d.drop_pct+"%</div>":"")+(d.own?"":histLine(d.hist,d.price))+
- '<div class="m"><span class="tag">'+esc(d.store)+'</span><span class="tag w">غير متحقق — راجعه يدويًا</span>'+(d.why?'<span class="tag">'+esc(d.why)+'</span>':"")+'</div><div class="m"><b>⏱ السعر من '+ago(d.ts)+'</b> · #'+esc(d.id)+'</div><a class="go" href="'+esc(safeUrl(d.link))+'">فتح المنتج</a></div></div>'}
+ return'<div class="card">'+img(d.img)+'<div class="b"><p class="t">'+esc(d.title)+'</p><div class="p" style="color:#b25e00">'+fmt(d.price)+' ج.م</div>'+(d.own?'<div class="o"><b>أرخص من وسيط سعره بـ '+d.own.drop+'%</b> — الوسيط '+fmt(d.own.med)+(d.own.p25?' (المعتاد '+fmt(d.own.p25)+' – '+fmt(d.own.med)+')':'')+' · أقل سعر '+fmt(d.own.min)+' · عندنا '+d.own.days+' يوم رصد</div>':'')+(d.old>d.price?'<div class="o">السعر اللي كان مكتوب قبل الخصم: <s>'+fmt(d.old)+"</s> — الخصم المكتوب "+d.drop_pct+"%</div>":"")+(d.own?"":histLine(d.hist,d.price))+
+ '<div class="m"><span class="tag">'+esc(d.store)+'</span><span class="tag w">لسه محتاج مراجعة منك</span>'+(d.why?'<span class="tag">'+esc(d.why)+'</span>':"")+'</div><div class="m"><b>⏱ السعر من '+ago(d.ts)+'</b> · #'+esc(d.id)+'</div><a class="go" href="'+esc(safeUrl(d.link))+'">فتح المنتج</a></div></div>'}
 function cmpCard(c){
  const best=c.rows[0].price;
  const rows=c.rows.map(r=>'<tr><td>'+esc(STORE_AR[r.store]||r.store)+'</td><td class="'+(r.price===best?"best":"")+'">'+fmt(r.price)+' ج.م</td><td>'+ago(r.ts)+'</td><td><a class="go" href="'+esc(safeUrl(r.link))+'">فتح</a></td></tr>').join("");
@@ -100,9 +100,9 @@ function render(){
  list=list.filter(x=>(!cat||x.cat===cat)&&(!q||(x.title||x.label||"").toLowerCase().includes(q))&&(!st||(tab==="compare"?x.rows.some(r=>r.store===st):(x.store||"").toLowerCase().includes(st))));
  const keyf={new:x=>-(x.ts||0),save:x=>-(x.save_pct||x.drop_pct||x.gap_pct||0),low:x=>x.price||0,gap:x=>-(x.gap_pct||0)}[so]||(x=>0);
  list=list.slice().sort((a,b)=>keyf(a)-keyf(b));
- $("#info").innerHTML=tab==="possible"?'<div class="note">هذه عروض ظاهرة من صفحات المتاجر بخصم كبير لكن <b>بدون إثبات مستقل</b>. لم تُرسل لتيليجرام. راجعها بنفسك وأخبرنا بالنتيجة بالرقم (#) عشان البوت يتعلم.</div>':
-  tab==="compare"?'<div class="note">أسعار آخر 72 ساعة لنفس الموديل في أكثر من متجر (مطابقة تلقائية بالمواصفات، راجع المنتج قبل الاعتماد). ليست فحصًا حيًا.</div>':
-  '<div class="note g">كل هذه العروض أُرسلت لتيليجرام بعد فحص البوت. '+list.length+" عرض.</div>";
+ $("#info").innerHTML=tab==="possible"?'<div class="note">عروض لقيناها في المتاجر بخصم مكتوب، لكن من غير مرجع من عندنا: مفيش تاريخ سعر محفوظ لينا ولا مقارنة مع متجر تاني. بنعرضها هنا للمراجعة بس، ومش بتنزل تيليجرام. لو راجعتها وبعتلنا رقم العرض ورأيك، البوت بيستفيد من رأيك.</div>':
+  tab==="compare"?'<div class="note">دي أسعار آخر 72 ساعة لنفس الموديل في أكتر من متجر. المطابقة بتتم بالأوصاف أوتوماتيك، فشوف المنتج بنفسك قبل ما تعتمد على المقارنة. دي مش فحص لحظي.</div>':
+  '<div class="note g">العروض دي اتفحص سعرها واتأكد، وهي نفسها اللي بتنزل تيليجرام. عددها '+list.length+" عرض.</div>";
  $("#out").innerHTML=list.length?list.map(tab==="deals"?dealCard:tab==="possible"?possCard:cmpCard).join(""):'<div class="empty">لا نتائج</div>'}
 function setup(){
  const so=$("#sort");so.innerHTML=tab==="compare"?'<option value="gap">أكبر فرق</option>':tab==="deals"?'<option value="new">الأحدث</option><option value="save">أعلى خصم</option><option value="low">الأرخص</option>':'<option value="save">أعلى خصم ظاهر</option><option value="new">الأحدث</option><option value="low">الأرخص</option>';
