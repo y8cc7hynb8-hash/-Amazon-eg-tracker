@@ -64,7 +64,7 @@ footer{padding:8px 12px 24px;font-size:12px;color:var(--mut)}
 <div class="chips" id="chips"></div>
 <div id="info"></div>
 <div id="out" class="grid"></div>
-<footer>الأسعار وقت الفحص وممكن تتغير. الصور من المتاجر. الصفحة دي خاصة بالمستخدم.</footer>
+<footer>الأسعار وقت الفحص وممكن تتغير. الصور من المتاجر. الصفحة دي لمتابعة الأسعار والعروض.</footer>
 <script>
 const $=s=>document.querySelector(s);
 const esc=s=>String(s==null?"":s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -78,9 +78,9 @@ function via(d){if(d.via==="lowqta")return'<span class="tag w">السعر مؤك
  if(d.via==="ark")return'<span class="tag w">مؤكد عبر أرخص فين</span>';
  if(d.via==="own_page")return'<span class="tag v">اتأكد من صفحة المتجر</span>';return""}
 function img(u){return u?'<img loading="lazy" referrerpolicy="no-referrer" src="'+esc(u)+'" onerror="this.outerHTML=\'<div class=ph>بدون صورة</div>\'">':'<div class="ph">بدون صورة</div>'}
-function histLine(h,price){if(!h||!h.avg)return h&&h.obs_days?'<div class="m">عندنا '+h.obs_days+' يوم رصد بس — مش كفاية نحسب متوسط</div>':"";
+function histLine(h,price){if(!h||!h.avg)return h&&h.obs_days?'<div class="m">رصدنا '+h.obs_days+' يوم — لسه معندناش أسعار كفاية نحسب منها السعر الوسيط.</div>':"";
  const diff=Math.round((h.avg-price)/h.avg*100);
- return'<div class="m">وسيط سعرنا ('+h.obs_days+' يوم): '+fmt(h.avg)+' (أقل '+fmt(h.min)+' / أعلى '+fmt(h.max)+') — '+(diff>0?"أرخص من الوسيط بـ"+diff+"%":diff<0?"أغلى من الوسيط بـ"+(-diff)+"%":"قريب من الوسيط")+"</div>"}
+ return'<div class="m">وسيط سعرنا ('+h.obs_days+' يوم): '+fmt(h.avg)+' (أقل '+fmt(h.min)+' / أعلى '+fmt(h.max)+') — '+(diff>0?"السعر أقل بـ"+diff+"٪ من السعر الوسيط للمنتج":diff<0?"السعر أعلى بـ"+(-diff)+"٪ من السعر الوسيط للمنتج":"السعر عند السعر الوسيط للمنتج")+"</div>"}
 function dealCard(d){
  const sv=d.ref>d.price?'<div class="o">قبل: <s>'+fmt(d.ref)+"</s> — وفر "+d.save_pct+"%"+(d.dtype?" ("+esc(d.dtype)+")":"")+"</div>":"";
  const rt=d.rating>=3.7?"⭐ "+d.rating+(d.reviews?" ("+fmt(d.reviews)+")":""):"";
@@ -100,9 +100,9 @@ function render(){
  list=list.filter(x=>(!cat||x.cat===cat)&&(!q||(x.title||x.label||"").toLowerCase().includes(q))&&(!st||(tab==="compare"?x.rows.some(r=>r.store===st):(x.store||"").toLowerCase().includes(st))));
  const keyf={new:x=>-(x.ts||0),save:x=>-(x.save_pct||x.drop_pct||x.gap_pct||0),low:x=>x.price||0,gap:x=>-(x.gap_pct||0)}[so]||(x=>0);
  list=list.slice().sort((a,b)=>keyf(a)-keyf(b));
- $("#info").innerHTML=tab==="possible"?'<div class="note">عروض لقيناها في المتاجر بخصم مكتوب، لكن من غير مرجع من عندنا: مفيش تاريخ سعر محفوظ لينا ولا مقارنة مع متجر تاني. بنعرضها هنا للمراجعة بس، ومش بتنزل تيليجرام. لو راجعتها وبعتلنا رقم العرض ورأيك، البوت بيستفيد من رأيك.</div>':
-  tab==="compare"?'<div class="note">دي أسعار آخر 72 ساعة لنفس الموديل في أكتر من متجر. المطابقة بتتم بالأوصاف أوتوماتيك، فشوف المنتج بنفسك قبل ما تعتمد على المقارنة. دي مش فحص لحظي.</div>':
-  '<div class="note g">العروض دي اتفحص سعرها واتأكد، وهي نفسها اللي بتنزل تيليجرام. عددها '+list.length+" عرض.</div>";
+ $("#info").innerHTML=tab==="possible"?'<div class="note">المتاجر كاتبة إن العروض دي عليها خصم، بس لسه معندناش مرجع كفاية عشان نأكد الخصم من الأسعار اللي سجلناها أو من سعر نفس المنتج في متجر تاني. بنعرضها هنا عشان تراجعها بنفسك، ومش بنبعتها على تيليجرام. لو راجعت عرض، ابعتلنا رقمه وقولنا رأيك.</div>':
+  tab==="compare"?'<div class="note">دي أسعار شفناها خلال آخر ٧٢ ساعة في أكتر من متجر. بنطابق الموديلات تلقائيًا من وصف المنتج، فراجع الموديل والسعر في المتجر قبل ما تعتمد على المقارنة. الأسعار مش لحظية.</div>':
+  '<div class="note g">العروض اللي هنا هي العروض اللي البوت اتأكد منها وقت الفحص وبعتها على تيليجرام. عدد العروض المعروضة: '+list.length+'.</div>';
  $("#out").innerHTML=list.length?list.map(tab==="deals"?dealCard:tab==="possible"?possCard:cmpCard).join(""):'<div class="empty">لا نتائج</div>'}
 function setup(){
  const so=$("#sort");so.innerHTML=tab==="compare"?'<option value="gap">أكبر فرق</option>':tab==="deals"?'<option value="new">الأحدث</option><option value="save">أعلى خصم</option><option value="low">الأرخص</option>':'<option value="save">أعلى خصم ظاهر</option><option value="new">الأحدث</option><option value="low">الأرخص</option>';
