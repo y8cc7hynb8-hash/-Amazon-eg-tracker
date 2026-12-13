@@ -221,10 +221,26 @@ function realDiscount(x){
   const d = Math.round((h.med - x.price) / h.med * 100);
   return d > 0 ? d : null;
 }
+// المتاجر اللي بنقرا تقييمها فعلًا: أمازون بس. الباقي استخراجه مش بيجيب تقييم،
+// فبنشيل السطر خالص بدل ما نعرض «مفيش تقييم» على كل كارت.
+const RATED_STORES = new Set(["amazon"]);
+function storeKey(name){
+  const t = String(name || "");
+  if (/أمازون|amazon/i.test(t)) return "amazon";
+  if (/نون|noon/i.test(t)) return "noon";
+  if (/كارفور|carrefour/i.test(t)) return "carrefour";
+  if (/كايرو|cairo/i.test(t)) return "cairosales";
+  if (/دريم|dream/i.test(t)) return "dream";
+  if (/جوميا|jumia/i.test(t)) return "jumia";
+  if (/رنين|raneen/i.test(t)) return "raneen";
+  if (/2B/i.test(t)) return "2b";
+  return "other";
+}
 function ratingChip(x){
   const r = Number(x.rating || 0);
-  if (!r || r <= 0) return '<span class="rate muted">مفيش تقييم على الصفحة</span>';
-  return '<span class="rate">⭐ ' + r.toFixed(1) + (x.reviews ? ' (' + fmt(x.reviews) + ')' : '') + '</span>';
+  if (r > 0) return '<span class="rate">⭐ ' + r.toFixed(1) + (x.reviews ? ' (' + fmt(x.reviews) + ')' : '') + '</span>';
+  if (RATED_STORES.has(storeKey(x.store))) return '<span class="rate muted">مفيش تقييم على الصفحة</span>';
+  return "";
 }
 function card(x, kind){
   const store = storeName(x.store);
