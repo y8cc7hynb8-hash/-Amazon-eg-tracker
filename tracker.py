@@ -1526,6 +1526,21 @@ def _is_mobile_phone_cat(cat: str, title: str) -> bool:
     return cat == "MOB" and not _MOB_EXCLUDE_RE.search(normalize_text(title or ""))
 
 
+_ARK_SCOPE_DEVICE_RE = re.compile(r"ipad|ايباد|tablet|تابلت|\btab\b|earbuds?|earphones?|headphones?|headset|airpods|ايربودز|سماعات|سماعه")
+_ARK_SCOPE_ACC_RE = re.compile(r"case|cover|جراب|حافظه|حافظة|charger|شاحن|cable|كابل|screen\s*protector|شاشه\s*حمايه|holder|حامل|stand|كفر|سكرين|قلم")
+
+
+def _is_ark_compare_cat(cat: str, title: str) -> bool:
+    """V52.26 (طلب المستخدم 11 ديسمبر، حرفيًا): «أرخص فين» يبقى مصدر مقارنة للموبايلات والتابلت والسماعات فقط،
+    والإكسسوارات مستبعدة صراحةً عشان الجراب أو الكابل ما يعدّيش كجهاز."""
+    t = normalize_text(title or "")
+    if _ARK_SCOPE_ACC_RE.search(t):
+        return False
+    if cat == "MOB" and not _MOB_EXCLUDE_RE.search(t):
+        return True
+    return bool(_ARK_SCOPE_DEVICE_RE.search(t))
+
+
 def specs_are_compatible(s1: Dict[str, str], s2: Dict[str, str], cat: str) -> bool:
     if s1.get("tiers", "") != s2.get("tiers", ""):
         return False
@@ -2596,7 +2611,7 @@ def _ark_oracle_finish() -> None:
 def _arkhasfeen_lowest_price(cand: dict) -> Tuple[int, str]:
     """أقل سعر متوفر (in stock) لنفس الموديل الدقيق على مجمّع «أرخص فين» — للموبيلات فقط (طلب المستخدم 1 ديسمبر V47.0).
     يرجع (السعر، المحل) أو (0، '') لو لا يوجد تطابق موثوق، أو (-1، '') لو فشل الاستعلام (غير معروف — لا يُعامل كـ«لا يوجد أرخص»)."""
-    if not cand.get("exact_model") or not _is_mobile_phone_cat(cand.get("category", ""), cand.get("title", "")):
+    if not cand.get("exact_model") or not _is_ark_compare_cat(cand.get("category", ""), cand.get("title", "")):
         return (0, "")
     model_tok = ""
     for lk in cand.get("lookup_keys", []):
@@ -2650,7 +2665,7 @@ _ARK_MKT_CACHE: Dict[str, Any] = {}
 def _ark_market_proof_why(it: dict) -> Tuple[Optional[dict], str]:
     """إثبات سوقي لسلعة ممسوحة: هل متجرها هو الأرخص (متوفر) لنفس الموديل بفارق >=7% عن أقرب متجر آخر؟
     مطابقة هوية صارمة. يرجع None لو لا يوجد إثبات أو فشل الاستعلام (غير معروف). للموبيلات فقط (V47.0)."""
-    if not it.get("exact_model") or not _is_mobile_phone_cat(it.get("category", ""), it.get("title", "")):
+    if not it.get("exact_model") or not _is_ark_compare_cat(it.get("category", ""), it.get("title", "")):
         return None, "skip"
     q = (it.get("search_query") or "").strip()
     if len(q) < 5:
@@ -2757,6 +2772,7 @@ for _noun, _brands in [
     ("laptop", ["hp", "dell", "lenovo", "asus", "acer", "msi", "apple macbook", "huawei", "infinix"]),
     ("smartphone", ["samsung galaxy", "iphone", "xiaomi", "redmi", "oppo", "realme", "honor", "infinix", "tecno", "vivo", "nokia", "huawei", "poco"]),
     ("earbuds", ["oraimo", "anker", "jbl", "samsung", "xiaomi", "huawei", "apple airpods", "sony", "realme"]),
+    ("headphones", ["sony", "jbl", "anker", "samsung", "xiaomi", "huawei", "oraimo", "beats", "bose", "apple airpods"]),
     ("smart watch", ["xiaomi", "huawei", "samsung", "apple", "amazfit", "oraimo", "haylou"]),
     ("tablet", ["samsung", "apple ipad", "lenovo", "xiaomi", "huawei"]),
     ("monitor", ["samsung", "lg", "dell", "hp", "asus", "msi", "acer"]),
@@ -2772,7 +2788,8 @@ for _noun, _brands in [
     for _b in _brands:
         ARK_SEARCH_PAIRS.append(f"{_b} {_noun}")
 # V47.0 (طلب المستخدم 1 ديسمبر): مقارنة/اكتشاف أرخص فين للموبيلات فقط — الاستعلامات تقتصر على مجموعة «smartphone»
-ARK_SEARCH_PAIRS = [q for q in ARK_SEARCH_PAIRS if q.endswith(" smartphone")]
+# V52.26: نطاق البحث بقى الموبايلات + التابلت + السماعات (إيربودز وهيدفون) زي ما طلب المستخدم 11 ديسمبر
+ARK_SEARCH_PAIRS = [q for q in ARK_SEARCH_PAIRS if q.endswith((" smartphone", " tablet", " earbuds", " headphones"))]
 ARK_SEARCH_PER_SCAN = 34
 ARK_SEARCH_SKIP_STORES = ("amazon", "noon", "jumia")
 _ARK_AFF_PARAMS = ("tag", "linkcode", "th", "psc", "language", "utm_source", "utm_medium", "utm_campaign", "ref", "src", "aff", "affiliate")
@@ -2817,7 +2834,7 @@ def discover_arkhasfeen_search(run_counter: int, known_links: Set[str], custom_b
             if not ref or ref in seen_ref or safe_int(prod.get("store_count")) < 3:
                 continue
             ident = analyze_product_identity(ref)
-            if not _is_mobile_phone_cat(ident.get("category", ""), ref):   # V47.0: اكتشاف أرخص فين للموبيلات فقط
+            if not _is_ark_compare_cat(ident.get("category", ""), ref):   # V52.26: موبايلات + تابلت + سماعات فقط
                 ARK_DISC_DIAG["s_not_mob"] += 1
                 continue
             if not ident.get("exact_model"):
@@ -2906,7 +2923,7 @@ def discover_arkhasfeen_items(custom_blocked: Set[str], custom_bigrams: Set[str]
             continue
         seen_names.add(name)
         ident = analyze_product_identity(name)
-        if not _is_mobile_phone_cat(ident.get("category", ""), name):   # V47.0: اكتشاف أرخص فين للموبيلات فقط
+        if not _is_ark_compare_cat(ident.get("category", ""), name):   # V52.26: موبايلات + تابلت + سماعات فقط
             continue
         if not ident.get("exact_model"):
             continue
@@ -3205,7 +3222,7 @@ def creators_get_price(asin: str) -> Tuple[int, int]:
 
 def _ark_own_offer_price(it: dict) -> int:
     """سعر عرض المتجر نفسه (متوفر) في «أرخص فين» لنفس الموديل بمطابقة هوية صارمة. 0 إن لم يوجد/فشل. للموبيلات فقط (V47.0)."""
-    if not it.get("exact_model") or not _is_mobile_phone_cat(it.get("category", ""), it.get("title", "")):
+    if not it.get("exact_model") or not _is_ark_compare_cat(it.get("category", ""), it.get("title", "")):
         return 0
     q = (it.get("search_query") or "").strip()
     if len(q) < 5:
@@ -4766,7 +4783,7 @@ def main() -> None:
                 CAT_DIAG[f"{item_cat}|{'PASS' if is_deal else reason}"] += 1
 
                 if not is_deal:
-                    if reason == "no_real_proof" and ark_budget[0] > 0 and ark_store_used[sid] < ARK_MARKET_STORE_CAP.get(sid, ARK_MARKET_STORE_CAP_DEFAULT) and it["exact_model"] and _is_mobile_phone_cat(it.get("category", ""), it.get("title", "")):   # V47.0: إثبات أرخص فين للموبيلات فقط
+                    if reason == "no_real_proof" and ark_budget[0] > 0 and ark_store_used[sid] < ARK_MARKET_STORE_CAP.get(sid, ARK_MARKET_STORE_CAP_DEFAULT) and it["exact_model"] and _is_ark_compare_cat(it.get("category", ""), it.get("title", "")):   # V52.26: موبايلات + تابلت + سماعات فقط
                         ark_budget[0] -= 1
                         ark_store_used[sid] += 1
                         _mp, _why = _ark_market_proof_why(it)
