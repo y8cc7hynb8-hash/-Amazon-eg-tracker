@@ -19,7 +19,7 @@ img{max-width:100%}
 a{color:inherit}
 
 /* ---------- header ---------- */
-.top{position:sticky;top:0;z-index:20;background:#0d3a2b;color:#fff;padding:12px 14px 10px;box-shadow:0 2px 10px rgba(0,0,0,.08)}
+.top{position:relative;z-index:20;background:#0d3a2b;color:#fff;padding:12px 14px 10px;box-shadow:0 2px 10px rgba(0,0,0,.08)}
 .brand{display:flex;align-items:baseline;gap:8px;justify-content:space-between}
 .brand h1{margin:0;font-size:19px;letter-spacing:.2px}
 .brand .up{font-size:11px;opacity:.75}
@@ -29,6 +29,12 @@ a{color:inherit}
 .search input::placeholder{color:rgba(255,255,255,.65)}
 .search svg{flex:0 0 16px;opacity:.8}
 
+
+.nav{position:sticky;top:0;z-index:30;display:flex;gap:6px;background:#0d3a2b;padding:8px 8px;box-shadow:0 2px 8px rgba(0,0,0,.14);overflow-x:auto;scrollbar-width:none}
+.nav::-webkit-scrollbar{display:none}
+.navpill{flex:1 1 0;min-width:62px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;padding:6px 4px;border-radius:10px;background:rgba(255,255,255,.13);color:#dff0e7;text-decoration:none;font-size:10.5px;line-height:1.15;white-space:nowrap;border:1px solid rgba(255,255,255,.08)}
+.navpill b{font-size:14px;font-weight:800}
+.navpill.on{background:#fff;color:#0d3a2b;border-color:#fff;font-weight:800}
 /* ---------- stat tiles ---------- */
 .stats{display:flex;gap:8px;overflow-x:auto;padding:12px 14px 4px;scrollbar-width:none}
 .stats::-webkit-scrollbar{display:none}
@@ -39,7 +45,7 @@ a{color:inherit}
 .tile:active{transform:scale(.98)}
 
 /* ---------- filters ---------- */
-.filters{position:sticky;top:104px;z-index:15;background:var(--bg);padding:8px 0 6px}
+.filters{background:var(--bg);padding:8px 0 6px}
 .chips{display:flex;gap:6px;overflow-x:auto;padding:0 14px;scrollbar-width:none}
 .chips::-webkit-scrollbar{display:none}
 .chip{flex:0 0 auto;padding:6px 12px;border-radius:999px;border:1px solid var(--line);background:#fff;font-size:12.5px;color:#3c4b57;cursor:pointer}
@@ -126,7 +132,7 @@ footer{padding:14px 14px 40px;font-size:11.5px;color:var(--mut);text-align:cente
   </label>
 </header>
 
-<div class="stats" id="stats"></div>
+<nav class="nav" id="nav" aria-label="أقسام الموقع"></nav>
 
 <div class="filters">
   <div class="chips" id="chips"></div>
@@ -269,87 +275,84 @@ function cmpCard(c){
   return '<article class="cmp"><h3>' + esc(c.label) + '</h3><span class="gap">فرق ' + c.gap_pct + '% = ' + fmt(c.gap) + ' ج.م</span><table>' + rows + '</table></article>';
 }
 
-const SHOWN = {};
+let SHOWN = {};
 const PAGE = 18;
-function section(id, title, pill, pillCls, meaning, items, kind){
-  const shown = SHOWN[id] || PAGE;
-  const visible = items.slice(0, shown);
-  const more = items.length > visible.length
-    ? '<div style="padding:10px 0 4px"><button class="chip" data-more="' + id + '" style="width:100%;padding:10px">عرض ' + Math.min(PAGE, items.length - visible.length) + ' كمان من ' + fmt(items.length) + '</button></div>'
-    : "";
-  return '<section id="' + id + '"><div class="shead"><h2>' + title + '</h2><span class="pill ' + pillCls + '">' + pill + '</span></div>'
-    + (meaning ? '<p class="meaning">' + meaning + '</p>' : '')
-    + '<div class="list">' + (visible.length ? visible.map(x => kind === "compare" ? cmpCard(x) : card(x, kind)).join("") : '<div class="empty">لا يوجد شيء في هذا القسم الآن</div>') + '</div>' + more + '</section>';
+const VIEWS = [
+  {id:"verified", nav:"نزول فعلي", title:"نزول فعلي في السعر", cls:"", kind:"verified", key:"verified",
+   meaning:"السعر أقل من وسيط السعر اللي شفناه بنفسنا، ومعه مقارنة مع متجر تاني أو تاريخ كفاية."},
+  {id:"compare", nav:"أرخص من المحلات", title:"أرخص من المحلات", cls:"b", kind:"compare", key:"compare",
+   meaning:"نفس الموديل لقيناه في متجر تاني بسعر أعلى. الأسعار دي من آخر 72 ساعة، مش فحص لحظي."},
+  {id:"collecting", nav:"لسه بنجمع", title:"لسه بنجمع تاريخه", cls:"b", kind:"collecting", key:"collecting",
+   meaning:"شفنا سعره مرة أو مرتين بس. بنعرضه بدل ما نخبيه، وبنكمل نجمع لحد ما نقدر نحكم عليه."},
+  {id:"inflated", nav:"خصم مبالغ", title:"الخصم المكتوب أكبر من الحقيقي", cls:"w", kind:"review", key:"inflated",
+   meaning:"صفحة المتجر بتقول خصم كبير، لكن اللي شفناه بنفسنا بيقول إن النزلة أصغر من كده."},
+  {id:"review", nav:"مراجعة", title:"عروض محتاجة مراجعة", cls:"w", kind:"review", key:"review",
+   meaning:"خصم مكتوب على صفحة المتجر بس لسه من غير مرجع من عندنا. راجعها بنفسك."}
+];
+function activeView(){
+  const h = (location.hash || "").replace(/^#\/?/, "");
+  return VIEWS.find(v => v.id === h) || VIEWS[0];
 }
-
+function dataFor(v){ return (D && D[v.key]) || []; }
 function filtered(list){
   const q = ($("#q").value || "").trim().toLowerCase();
   const sort = $("#sort").value;
-  let out = list.filter(x => {
+  const out = list.filter(x => {
     const t = (x.title || x.label || "").toLowerCase();
-    const c = !cat || x.cat === cat;
-    const s = !q || t.includes(q);
-    return c && s;
+    return (!cat || x.cat === cat) && (!q || t.includes(q));
   });
   const key = {new: x => -(x.ts || 0), save: x => -(x.save_pct || x.drop_pct || x.gap_pct || 0), low: x => x.price || 0}[sort] || (x => 0);
   return out.slice().sort((a, b) => key(a) - key(b));
 }
-
+function buildNav(){
+  const cur = activeView().id;
+  $("#nav").innerHTML = VIEWS.map(v =>
+    '<a class="navpill' + (v.id === cur ? " on" : "") + '" href="#/' + v.id + '"' + (v.id === cur ? ' aria-current="page"' : "") + '>'
+    + '<b>' + fmt(dataFor(v).length) + '</b>' + v.nav + '</a>').join("");
+}
+function buildChips(){
+  const src = dataFor(activeView());
+  const cats = [...new Set(src.map(x => x.cat))].filter(Boolean);
+  $("#chips").innerHTML = '<span class="chip' + (cat ? "" : " on") + '" data-c="">الكل</span>'
+    + cats.map(c => '<span class="chip' + (cat === c ? " on" : "") + '" data-c="' + esc(c) + '">' + esc((D.cat_labels || {})[c] || c) + '</span>').join("");
+}
 function render(){
   if (!D) return;
-  const V = filtered(D.verified), C = filtered(D.compare), K = filtered(D.collecting), I = filtered(D.inflated), R = filtered(D.review);
-  const total = V.length + K.length + I.length + R.length + C.length;
-  $("#count").textContent = total + " نتيجة";
-  $("#main").innerHTML =
-    section("s-verified", "نزول فعلي في السعر", V.length, "", "السعر أقل من وسيط السعر اللي شفناه بنفسنا، ومعه مقارنة مع متجر تاني أو تاريخ كفاية.", V, "verified")
-    + section("s-compare", "أرخص من المحلات", C.length, "b", "نفس الموديل لقيناه في متجر تاني بسعر أعلى. الأسعار دي من آخر 72 ساعة، مش فحص لحظي.", C, "compare")
-    + section("s-collecting", "لسه بنجمع تاريخه", K.length, "b", "شفنا سعره مرة أو مرتين بس. بنعرضه بدل ما نخبيه، وبنكمل نجمع لحد ما نقدر نحكم عليه.", K, "collecting")
-    + section("s-inflated", "الخصم المكتوب أكبر من الحقيقي", I.length, "w", "صفحة المتجر بتقول خصم كبير، لكن اللي شفناه بنفسنا بيقول إن النزلة أصغر من كده.", I, "review")
-    + section("s-review", "عروض محتاجة مراجعة", R.length, "w", "خصم مكتوب على صفحة المتجر بس لسه من غير مرجع من عندنا. راجعها بنفسك.", R, "review");
+  const v = activeView();
+  buildNav(); buildChips();
+  const all = filtered(dataFor(v));
+  const shown = SHOWN[v.id] || PAGE;
+  const list = all.slice(0, shown);
+  $("#count").textContent = all.length + " نتيجة";
+  const more = all.length > list.length
+    ? '<div style="padding:10px 0 4px"><button class="chip" data-more="' + v.id + '" style="width:100%;padding:10px">عرض ' + Math.min(PAGE, all.length - list.length) + ' كمان من ' + fmt(all.length) + '</button></div>'
+    : "";
+  $("#main").innerHTML = '<section><div class="shead"><h2>' + v.title + '</h2><span class="pill ' + v.cls + '">' + all.length + '</span></div>'
+    + '<p class="meaning">' + v.meaning + '</p>'
+    + '<div class="list">' + (list.length ? list.map(x => v.kind === "compare" ? cmpCard(x) : card(x, v.kind)).join("") : '<div class="empty">لا يوجد شيء في هذا القسم الآن</div>') + '</div>'
+    + more + '</section>';
 }
-
-function setup(){
-  const cats = [...new Set([...(D.verified||[]), ...(D.collecting||[]), ...(D.inflated||[]), ...(D.review||[]), ...(D.compare||[])].map(x => x.cat))].filter(Boolean);
-  $("#chips").innerHTML = '<span class="chip on" data-c="">الكل</span>' + cats.map(c => '<span class="chip" data-c="' + esc(c) + '">' + esc((D.cat_labels||{})[c] || c) + '</span>').join("");
-  const tiles = [
-    ["s-verified", (D.verified||[]).length, "نزول فعلي", ""],
-    ["s-compare", (D.compare||[]).length, "أرخص من المحلات", ""],
-    ["s-collecting", (D.collecting||[]).length, "لسه بنجمع تاريخه", "w"],
-    ["s-inflated", (D.inflated||[]).length, "خصم مبالغ فيه", "w"],
-    ["s-review", (D.review||[]).length, "محتاج مراجعة", "w"]
-  ];
-  $("#stats").innerHTML = tiles.map(t => '<div class="tile ' + t[3] + '" data-go="' + t[0] + '"><b>' + fmt(t[1]) + '</b><span>' + t[2] + '</span></div>').join("");
-  render();
-}
-
 document.addEventListener("click", e => {
-  const tile = e.target.closest("[data-go]");
-  if (tile) { const el = document.getElementById(tile.dataset.go); if (el) el.scrollIntoView({behavior:"smooth", block:"start"}); return; }
   const more = e.target.closest("[data-more]");
   if (more) { SHOWN[more.dataset.more] = (SHOWN[more.dataset.more] || PAGE) + PAGE; render(); return; }
   const chip = e.target.closest(".chip");
-  if (chip) {
-    document.querySelectorAll(".chip").forEach(c => c.classList.remove("on"));
-    chip.classList.add("on");
-    cat = chip.dataset.c || "";
-    render();
-  }
+  if (chip && chip.dataset.c !== undefined) { cat = chip.dataset.c || ""; render(); }
 });
+window.addEventListener("hashchange", () => { SHOWN = {}; cat = ""; render(); window.scrollTo(0, 0); });
 $("#q").addEventListener("input", render);
 $("#sort").addEventListener("change", render);
 
-// يقرأ بيانات الموقع الحيّة لما تكون بقت شايلة السلال الجديدة، ويرجع للنسخة المحلية قبل كده
 function load(url){ return fetch(url + "?" + Date.now()).then(r => r.ok ? r.json() : Promise.reject()); }
-load("../data.json").then(j => (j && Array.isArray(j.collecting)) ? j : Promise.reject())
-  .catch(() => load("data.json"))
+load("data.json")
   .then(j => {
-    // بيانات الموقع الحيّة بتسمّي العروض المتحققة deals، والنسخة المحلية بتسميها verified — نوحّد الاسمين
+    if (!j || !Array.isArray(j.collecting)) return Promise.reject(new Error("no buckets"));
     D = j;
     D.verified = D.verified || D.deals || [];
     D.compare = D.compare || []; D.collecting = D.collecting || [];
     D.inflated = D.inflated || []; D.review = D.review || [];
     $("#up").textContent = "آخر تحديث " + ago(j.generated);
-    setup();
+    if (!location.hash) history.replaceState(null, "", "#/" + VIEWS[0].id);
+    render();
   })
   .catch(() => { $("#main").innerHTML = '<div class="empty">تعذر تحميل البيانات</div>'; });
 </script>
