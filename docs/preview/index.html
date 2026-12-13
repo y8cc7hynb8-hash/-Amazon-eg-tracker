@@ -326,7 +326,15 @@ $("#sort").addEventListener("change", render);
 function load(url){ return fetch(url + "?" + Date.now()).then(r => r.ok ? r.json() : Promise.reject()); }
 load("../data.json").then(j => (j && Array.isArray(j.collecting)) ? j : Promise.reject())
   .catch(() => load("data.json"))
-  .then(j => { D = j; $("#up").textContent = "آخر تحديث " + ago(j.generated); setup(); })
+  .then(j => {
+    // بيانات الموقع الحيّة بتسمّي العروض المتحققة deals، والنسخة المحلية بتسميها verified — نوحّد الاسمين
+    D = j;
+    D.verified = D.verified || D.deals || [];
+    D.compare = D.compare || []; D.collecting = D.collecting || [];
+    D.inflated = D.inflated || []; D.review = D.review || [];
+    $("#up").textContent = "آخر تحديث " + ago(j.generated);
+    setup();
+  })
   .catch(() => { $("#main").innerHTML = '<div class="empty">تعذر تحميل البيانات</div>'; });
 </script>
 </body>
