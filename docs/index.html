@@ -350,6 +350,15 @@ load("data.json")
     D.verified = D.verified || D.deals || [];
     D.compare = D.compare || []; D.collecting = D.collecting || [];
     D.inflated = D.inflated || []; D.review = D.review || [];
+    // V52.27b: قسم «مراجعة» لازم يغطي كل صفوف تبويب المحتملة، مش بس السلة اللي التصدير بيسميها review.
+    // بنحسبه من possible ناقص السلتين التانيتين، فمفيش صف موجود ومش قابل للوصول.
+    if (Array.isArray(D.possible) && D.possible.length) {
+      const key = x => String((x && x.link) || "").split("?")[0].replace(/\/+$/, "").toLowerCase();
+      const skip = new Set();
+      D.inflated.forEach(x => skip.add(key(x)));
+      D.collecting.forEach(x => skip.add(key(x)));
+      D.review = D.possible.filter(x => !skip.has(key(x)));
+    }
     $("#up").textContent = "آخر تحديث " + ago(j.generated);
     if (!location.hash) history.replaceState(null, "", "#/" + VIEWS[0].id);
     render();
