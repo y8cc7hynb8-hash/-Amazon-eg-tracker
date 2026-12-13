@@ -278,7 +278,9 @@ def build_site_data(state: dict, history: dict, market_index: dict, possible: Di
             collecting.append(d)
 
     return {"generated": now, "cat_labels": CAT_LABELS, "deals": deals, "possible": poss, "compare": compare,
-            "collecting": collecting[:200], "inflated": inflated[:200], "review": review[:300], "health": _health()}
+            # V52.27: من غير سقوف لكل سلة — كل اللي في تبويب «محتملة» لازم يكون قابل للوصول من قسم من الأقسام.
+            # السقوف القديمة (200/200/300) كانت بتخلي مئات الصفوف موجودة في الملف ومستحيلة الوصول من الموقع.
+            "collecting": collecting, "inflated": inflated, "review": review, "health": _health()}
 
 
 def export_site(state: dict, history: dict, market_index: dict, possible: Dict[str, dict]) -> bool:
