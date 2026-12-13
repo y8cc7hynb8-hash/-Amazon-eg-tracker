@@ -4,120 +4,354 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex,nofollow">
+<meta name="theme-color" content="#0d7a52">
 <title>رادار العروض</title>
 <style>
-:root{--bg:#f4f6f8;--card:#fff;--ink:#16202a;--mut:#667685;--acc:#0b7a4b;--warn:#b25e00;--bd:#e2e8ee}
+:root{
+  --bg:#f5f7f9; --card:#ffffff; --ink:#12212b; --mut:#6b7a88; --line:#e4e9ee;
+  --green:#0d7a52; --green-soft:#e7f5ee; --amber:#a8620a; --amber-soft:#fdf1de;
+  --blue:#0b5cad; --blue-soft:#e8f1fb; --radius:16px;
+}
 *{box-sizing:border-box}
-body{margin:0;font-family:system-ui,"Segoe UI",Tahoma,Arial,sans-serif;background:var(--bg);color:var(--ink)}
-header{background:#0f2a3d;color:#fff;padding:14px 14px 10px;position:sticky;top:0;z-index:5}
-h1{margin:0 0 8px;font-size:18px}
-.tabs{display:flex;gap:6px;overflow-x:auto}
-.tab{flex:0 0 auto;padding:7px 12px;border-radius:18px;background:#1d4663;color:#cfe3f1;border:0;font-size:14px;cursor:pointer}
-.tab.on{background:#fff;color:#0f2a3d;font-weight:700}
-.bar{display:flex;flex-wrap:wrap;gap:8px;padding:10px 12px;background:#fff;border-bottom:1px solid var(--bd)}
-.bar input,.bar select{padding:8px 10px;border:1px solid var(--bd);border-radius:8px;font-size:14px;background:#fff}
-.bar input{flex:1 1 160px}
-.chips{display:flex;gap:6px;overflow-x:auto;padding:8px 12px}
-.chip{flex:0 0 auto;padding:5px 11px;border-radius:14px;border:1px solid var(--bd);background:#fff;font-size:13px;cursor:pointer}
-.chip.on{background:var(--acc);color:#fff;border-color:var(--acc)}
-.note{margin:8px 12px;padding:8px 10px;border-radius:8px;background:#fff6e5;color:var(--warn);font-size:13px}
-.note.g{background:#e8f6ee;color:var(--acc)}
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:10px;padding:10px 12px 30px}
-.card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:10px;display:flex;gap:10px}
-.card img{width:92px;height:92px;object-fit:contain;border-radius:8px;background:#f0f3f6;flex:0 0 92px}
-.ph{width:92px;height:92px;border-radius:8px;background:#eef2f5;flex:0 0 92px;display:flex;align-items:center;justify-content:center;color:#9aa7b2;font-size:12px}
-.b{flex:1;min-width:0}
-.t{font-size:14px;line-height:1.35;max-height:3.9em;overflow:hidden;margin:0 0 4px}
-.p{font-size:18px;font-weight:700;color:var(--acc)}
-.o{font-size:12px;color:var(--mut)}
-.o s{margin-inline-start:4px}
-.m{font-size:12px;color:var(--mut);margin-top:3px}
-.tag{display:inline-block;font-size:11px;padding:1px 7px;border-radius:9px;background:#eef2f5;color:#44525f;margin-inline-end:4px}
-.tag.w{background:#fff0d9;color:var(--warn)}
-.tag.v{background:#e0f5ea;color:var(--acc)}
-a.go{display:inline-block;margin-top:5px;font-size:13px;color:#0a58ca;text-decoration:none}
-.cmp{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:10px}
-.cmp h3{margin:0 0 6px;font-size:14px}
-.cmp table{width:100%;border-collapse:collapse;font-size:13px}
-.cmp td{padding:4px 2px;border-top:1px solid var(--bd)}
-.cmp tr:first-of-type td{border-top:0}
-.best{color:var(--acc);font-weight:700}
-.empty{padding:30px;text-align:center;color:var(--mut)}
-footer{padding:8px 12px 24px;font-size:12px;color:var(--mut)}
+html,body{margin:0;padding:0}
+body{background:var(--bg);color:var(--ink);font-family:system-ui,"Segoe UI",Tahoma,Arial,sans-serif;line-height:1.45;-webkit-text-size-adjust:100%}
+img{max-width:100%}
+a{color:inherit}
+
+/* ---------- header ---------- */
+.top{position:sticky;top:0;z-index:20;background:#0d3a2b;color:#fff;padding:12px 14px 10px;box-shadow:0 2px 10px rgba(0,0,0,.08)}
+.brand{display:flex;align-items:baseline;gap:8px;justify-content:space-between}
+.brand h1{margin:0;font-size:19px;letter-spacing:.2px}
+.brand .up{font-size:11px;opacity:.75}
+.tagline{margin:4px 0 10px;font-size:12.5px;opacity:.85}
+.search{display:flex;align-items:center;gap:8px;background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.22);border-radius:12px;padding:8px 10px}
+.search input{flex:1;min-width:0;background:transparent;border:0;color:#fff;font-size:14px;outline:none}
+.search input::placeholder{color:rgba(255,255,255,.65)}
+.search svg{flex:0 0 16px;opacity:.8}
+
+/* ---------- stat tiles ---------- */
+.stats{display:flex;gap:8px;overflow-x:auto;padding:12px 14px 4px;scrollbar-width:none}
+.stats::-webkit-scrollbar{display:none}
+.tile{flex:0 0 auto;min-width:86px;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:10px 12px;text-align:center;cursor:pointer}
+.tile b{display:block;font-size:20px;line-height:1.1;color:var(--green)}
+.tile.w b{color:var(--amber)}
+.tile span{display:block;font-size:11px;color:var(--mut);margin-top:3px}
+.tile:active{transform:scale(.98)}
+
+/* ---------- filters ---------- */
+.filters{position:sticky;top:104px;z-index:15;background:var(--bg);padding:8px 0 6px}
+.chips{display:flex;gap:6px;overflow-x:auto;padding:0 14px;scrollbar-width:none}
+.chips::-webkit-scrollbar{display:none}
+.chip{flex:0 0 auto;padding:6px 12px;border-radius:999px;border:1px solid var(--line);background:#fff;font-size:12.5px;color:#3c4b57;cursor:pointer}
+.chip.on{background:var(--green);border-color:var(--green);color:#fff;font-weight:600}
+.sorter{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 14px 0}
+.sorter .count{font-size:12px;color:var(--mut)}
+.sorter select{font-size:13px;padding:7px 10px;border-radius:10px;border:1px solid var(--line);background:#fff;color:var(--ink)}
+
+/* ---------- sections ---------- */
+section{padding:6px 14px 2px;scroll-margin-top:150px}
+.shead{display:flex;align-items:center;gap:8px;margin:14px 0 2px}
+.shead h2{margin:0;font-size:16px}
+.pill{font-size:11px;padding:2px 9px;border-radius:999px;background:var(--green-soft);color:var(--green);font-weight:700}
+.pill.w{background:var(--amber-soft);color:var(--amber)}
+.pill.b{background:var(--blue-soft);color:var(--blue)}
+.meaning{margin:0 0 10px;font-size:12.5px;color:var(--mut)}
+.list{display:grid;grid-template-columns:1fr;gap:10px;padding-bottom:8px}
+
+/* ---------- product card ---------- */
+.card{display:flex;gap:10px;background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:10px}
+.thumbwrap{position:relative;flex:0 0 124px;width:124px;height:124px}
+.thumb{width:124px;height:124px;border-radius:14px;background:#fff;border:1px solid var(--line);object-fit:contain;display:flex;align-items:center;justify-content:center;color:#9aa7b2;font-size:11px}
+.badge{position:absolute;top:-6px;inset-inline-start:-6px;background:var(--green);color:#fff;font-size:11.5px;font-weight:800;padding:2px 8px;border-radius:999px;box-shadow:0 1px 4px rgba(0,0,0,.15)}
+.pricerow{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;margin-top:2px}
+.rate{font-size:12px;color:#3c4b57;background:#f3f6f8;border:1px solid var(--line);border-radius:999px;padding:2px 8px;white-space:nowrap}
+.rate.muted{color:var(--mut);background:transparent;border-style:dashed}
+.body{flex:1;min-width:0}
+.title{margin:0 0 4px;font-size:13.5px;line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.price{font-size:19px;font-weight:800;color:var(--green);letter-spacing:.2px}
+.price small{font-size:12px;font-weight:600;color:var(--mut);margin-inline-start:3px}
+.was{font-size:12px;color:var(--mut);margin-top:2px}
+.was s{opacity:.8}
+.ref{font-size:12px;color:#3c4b57;margin-top:5px;background:#f3f6f8;border-radius:9px;padding:5px 8px}
+.meta{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px;align-items:center}
+.tag{font-size:11px;padding:2px 8px;border-radius:999px;background:#eef2f5;color:#44525f}
+.tag.g{background:var(--green-soft);color:var(--green)}
+.tag.w{background:var(--amber-soft);color:var(--amber)}
+.tag.b{background:var(--blue-soft);color:var(--blue)}
+.ago{font-size:11px;color:var(--mut)}
+.spark{display:block;margin-top:6px}
+.open{display:inline-block;margin-top:7px;font-size:13px;color:var(--blue);text-decoration:none;font-weight:600}
+
+/* ---------- compare ---------- */
+.cmp{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:11px 12px}
+.cmp h3{margin:0 0 6px;font-size:13.5px;line-height:1.35}
+.cmp .gap{font-size:11.5px;color:var(--blue);background:var(--blue-soft);padding:2px 8px;border-radius:999px;display:inline-block;margin-bottom:6px}
+.cmp table{width:100%;border-collapse:collapse;font-size:12.5px}
+.cmp td{padding:6px 2px;border-top:1px solid var(--line)}
+.cmp tr:first-child td{border-top:0}
+.cmp .best{color:var(--green);font-weight:800}
+.cmp a{color:var(--blue);text-decoration:none;font-size:12px}
+
+/* ---------- misc ---------- */
+.note{margin:10px 14px 0;padding:10px 12px;border-radius:12px;background:var(--green-soft);color:#0a5c3e;font-size:12.5px}
+.note.w{background:var(--amber-soft);color:#7a4805}
+.how{margin:16px 14px;background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:12px 14px}
+.how h3{margin:0 0 8px;font-size:14px}
+.how ol{margin:0;padding-inline-start:18px;font-size:12.5px;color:#3c4b57}
+.how li{margin-bottom:6px}
+footer{padding:14px 14px 40px;font-size:11.5px;color:var(--mut);text-align:center}
+.empty{padding:18px;text-align:center;color:var(--mut);font-size:13px}
+.hide{display:none!important}
+@media(min-width:720px){
+  .list{grid-template-columns:repeat(2,1fr)}
+  section,.how{max-width:1080px;margin-inline:auto}
+  .stats,.chips{max-width:1080px;margin-inline:auto}
+}
+@media(min-width:1080px){
+  .list{grid-template-columns:repeat(3,1fr)}
+}
 </style>
 </head>
 <body>
-<header>
-<h1>رادار العروض <span id="gen" style="font-size:12px;font-weight:400;opacity:.8"></span></h1>
-<div id="health" style="font-size:11px;opacity:.85;margin-bottom:6px"></div>
-<div class="tabs">
-<button class="tab on" data-t="deals">عروض متحققة</button>
-<button class="tab" data-t="compare">مقارنة المتاجر</button>
-<button class="tab" data-t="possible">عروض محتملة (غير متحققة)</button>
-</div>
+
+<header class="top">
+  <div class="brand">
+    <h1>رادار العروض</h1>
+    <span class="up" id="up"></span>
+  </div>
+  <p class="tagline">أسعار المتاجر المصرية، ومتى تكون النزلة حقيقية فعلًا</p>
+  <label class="search">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+    <input id="q" type="search" placeholder="دوّر على منتج بالاسم">
+  </label>
 </header>
-<div class="bar">
-<input id="q" type="search" placeholder="بحث بالاسم">
-<select id="store"><option value="">كل المتاجر</option></select>
-<select id="sort"></select>
+
+<div class="stats" id="stats"></div>
+
+<div class="filters">
+  <div class="chips" id="chips"></div>
+  <div class="sorter">
+    <span class="count" id="count"></span>
+    <select id="sort">
+      <option value="new">الأحدث</option>
+      <option value="save">أكبر خصم</option>
+      <option value="low">الأرخص</option>
+    </select>
+  </div>
 </div>
-<div class="chips" id="chips"></div>
-<div id="info"></div>
-<div id="out" class="grid"></div>
-<footer>الأسعار وقت الفحص وممكن تتغير. الصور من المتاجر. الصفحة دي لمتابعة الأسعار والعروض.</footer>
+
+<main id="main">
+  <div class="empty">جاري التحميل…</div>
+</main>
+
+<section class="how">
+  <h3>إزاي بنقول إن الخصم حقيقي؟</h3>
+  <ol>
+    <li>بنسجّل سعر كل منتج من صفحته كل شوية، ونحتفظ بالسعر اللي شفناه بنفسنا مش باللي البايع كاتبه.</li>
+    <li>«نزول فعلي» يعني السعر بقى أقل من وسيط سعره اللي شفناه، مش أقل من رقم مشطوب على الصفحة.</li>
+    <li>«أرخص من المحلات» يعني لقينا نفس الموديل في متجر تاني بسعر أعلى، والمصدر متجر مش سعر مكتوب.</li>
+    <li>اللي لسه مش معانا له تاريخ كفاية بيتعرض في «لسه بنجمع تاريخه» بدل ما نخبيه، ونكتبلك عدد الأيام اللي رصدناها فعلًا، ومن غير أي رقم مقارنة لحد ما تكمل 3 أيام.</li>
+    <li>القسم الأول بس هو اللي بيوصل تيليجرام. باقي الأقسام بتتعرض هنا للمراجعة، ومش بتغيّر اللي بيتبعت.</li>
+  </ol>
+</section>
+
+<footer>
+  الأسعار لحظة الفحص وممكن تتغير. الصور من المتاجر. صفحة خاصة بالمستخدم، مش للفهرسة.
+</footer>
+
 <script>
-const $=s=>document.querySelector(s);
-const esc=s=>String(s==null?"":s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-const fmt=n=>Number(n).toLocaleString("en-US");
-const safeUrl=u=>/^https?:\/\//i.test(u||"")?u:"#";
-const STORE_AR={amazon:"أمازون",noon:"نون","2b":"2B",raneen:"رنين",jumia:"جوميا",carrefour:"كارفور",cairosales:"كايرو سيلز",dream2000:"دريم 2000",arkhasfeen:"أرخص فين"};
-let D=null,tab="deals",cat="";
-function ago(ts){const m=Math.max(0,Math.round((Date.now()/1000-ts)/60));if(m<60)return"منذ "+m+" دقيقة";const h=Math.round(m/60);if(h<48)return"منذ "+h+" ساعة";return"منذ "+Math.round(h/24)+" يوم"}
-function via(d){if(d.via==="lowqta")return'<span class="tag w">السعر مؤكد عبر لقطة'+(d.src_age_h!=null?" (مراجعة منذ "+Math.round(d.src_age_h)+" س)":"")+"</span>";
- if(d.via==="listing")return'<span class="tag w">من صفحة القائمة (صفحة المنتج محجوبة)</span>';
- if(d.via==="ark")return'<span class="tag w">مؤكد عبر أرخص فين</span>';
- if(d.via==="own_page")return'<span class="tag v">اتأكد من صفحة المتجر</span>';return""}
-function img(u){return u?'<img loading="lazy" referrerpolicy="no-referrer" src="'+esc(u)+'" onerror="this.outerHTML=\'<div class=ph>بدون صورة</div>\'">':'<div class="ph">بدون صورة</div>'}
-function histLine(h,price){if(!h||!h.avg)return h&&h.obs_days?'<div class="m">رصدنا '+h.obs_days+' يوم — لسه معندناش أسعار كفاية نحسب منها السعر الوسيط.</div>':"";
- const diff=Math.round((h.avg-price)/h.avg*100);
- return'<div class="m">وسيط سعرنا ('+h.obs_days+' يوم): '+fmt(h.avg)+' (أقل '+fmt(h.min)+' / أعلى '+fmt(h.max)+') — '+(diff>0?"السعر أقل بـ"+diff+"٪ من السعر الوسيط للمنتج":diff<0?"السعر أعلى بـ"+(-diff)+"٪ من السعر الوسيط للمنتج":"السعر عند السعر الوسيط للمنتج")+"</div>"}
-function dealCard(d){
- const sv=d.ref>d.price?'<div class="o">قبل: <s>'+fmt(d.ref)+"</s> — وفر "+d.save_pct+"%"+(d.dtype?" ("+esc(d.dtype)+")":"")+"</div>":"";
- const rt=d.rating>=3.7?"⭐ "+d.rating+(d.reviews?" ("+fmt(d.reviews)+")":""):"";
- return'<div class="card">'+img(d.img)+'<div class="b"><p class="t">'+esc(d.title)+'</p><div class="p">'+fmt(d.price)+' ج.م</div>'+sv+histLine(d.hist,d.price)+
- '<div class="m"><span class="tag">'+esc(d.store)+'</span>'+via(d)+'</div><div class="m">'+ago(d.ts)+" "+rt+' · #'+esc(d.id)+'</div><a class="go" href="'+esc(safeUrl(d.link))+'">فتح المنتج</a></div></div>'}
-function possCard(d){
- return'<div class="card">'+img(d.img)+'<div class="b"><p class="t">'+esc(d.title)+'</p><div class="p" style="color:#b25e00">'+fmt(d.price)+' ج.م</div>'+(d.own?'<div class="o"><b>أرخص من وسيط سعره بـ '+d.own.drop+'%</b> — الوسيط '+fmt(d.own.med)+(d.own.p25?' (المعتاد '+fmt(d.own.p25)+' – '+fmt(d.own.med)+')':'')+' · أقل سعر '+fmt(d.own.min)+' · عندنا '+d.own.days+' يوم رصد</div>':'')+(d.old>d.price?'<div class="o">السعر اللي كان مكتوب قبل الخصم: <s>'+fmt(d.old)+"</s> — الخصم المكتوب "+d.drop_pct+"%</div>":"")+(d.own?"":histLine(d.hist,d.price))+
- '<div class="m"><span class="tag">'+esc(d.store)+'</span><span class="tag w">لسه محتاج مراجعة منك</span>'+(d.why?'<span class="tag">'+esc(d.why)+'</span>':"")+'</div><div class="m"><b>⏱ آخر مرة شفنا السعر ده '+ago(d.ts)+'</b> · #'+esc(d.id)+'</div><a class="go" href="'+esc(safeUrl(d.link))+'">فتح المنتج</a></div></div>'}
+const $ = s => document.querySelector(s);
+const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const fmt = n => Number(n || 0).toLocaleString("en-US");
+const safe = u => /^https?:\/\//i.test(u || "") ? u : "#";
+const STORE = {amazon:"أمازون",noon:"نون","2b":"2B",raneen:"رنين",jumia:"جوميا",carrefour:"كارفور",cairosales:"كايرو سيلز",dream2000:"دريم 2000",arkhasfeen:"أرخص فين"};
+function storeName(s){
+  const t = String(s || "");
+  if (/أمازون|Amazon/i.test(t)) return "أمازون";
+  if (/نون|noon/i.test(t)) return "نون";
+  if (/كارفور|carrefour/i.test(t)) return "كارفور";
+  if (/كايرو|cairo/i.test(t)) return "كايرو سيلز";
+  if (/دريم|dream/i.test(t)) return "دريم 2000";
+  if (/جوميا|jumia/i.test(t)) return "جوميا";
+  if (/رنين|raneen/i.test(t)) return "رنين";
+  if (/2B/i.test(t)) return "2B";
+  return t.replace(/\s*\([^)]*\)\s*/g, "").trim();
+}
+
+let D = null, cat = "";
+
+function ago(ts){
+  const m = Math.max(0, Math.round(Date.now()/1000 - ts)/60);
+  if (m < 60) return "منذ " + Math.max(1, Math.round(m)) + " دقيقة";
+  const h = Math.round(m/60);
+  if (h < 48) return "منذ " + h + " ساعة";
+  return "منذ " + Math.round(h/24) + " يوم";
+}
+function thumb(u, badge){
+  const inner = u
+    ? '<img class="thumb" loading="lazy" referrerpolicy="no-referrer" src="' + esc(u) + '" onerror="this.outerHTML=\'<div class=thumb>بدون صورة</div>\'">'
+    : '<div class="thumb">بدون صورة</div>';
+  return '<div class="thumbwrap">' + inner + (badge || '') + '</div>';
+}
+function spark(h){
+  const a = (h && h.spark || []).filter(x => x > 0);
+  if (a.length < 3) return "";
+  const w = 128, ht = 30, mn = Math.min(...a), mx = Math.max(...a), rng = Math.max(1, mx - mn);
+  const pts = a.map((v, i) => [Math.round(i * (w - 4) / (a.length - 1)) + 2, Math.round(ht - 3 - (v - mn) / rng * (ht - 6))]);
+  const d = pts.map((p, i) => (i ? "L" : "M") + p[0] + " " + p[1]).join(" ");
+  const last = pts[pts.length - 1];
+  return '<svg class="spark" width="' + w + '" height="' + ht + '" viewBox="0 0 ' + w + ' ' + ht + '" aria-hidden="true">'
+    + '<path d="' + d + '" fill="none" stroke="#0d7a52" stroke-width="1.8" stroke-linejoin="round"/>'
+    + '<circle cx="' + last[0] + '" cy="' + last[1] + '" r="2.4" fill="#0d7a52"/></svg>';
+}
+function refLine(h, price){
+  if (!h || !h.days) return "";
+  // مقارنة بالوسيط تُعرض فقط لو عندنا 3 أيام رصد أو أكتر — أقل من كده مفيش رقم حكم، بنقول الحقيقة بس
+  if (h.days < 3) {
+    return '<div class="ref">رصدنا <b>' + h.days + '</b> يوم و' + h.n + ' قراءة سعر — لسه مش كفاية لحكم، وبنكمل نجمع.</div>';
+  }
+  const diff = Math.round((h.med - price) / h.med * 100);
+  const txt = diff > 0 ? "أرخص من وسيطنا بـ" + diff + "%" : diff < 0 ? "أغلى من وسيطنا بـ" + (-diff) + "%" : "عند وسيطنا";
+  return '<div class="ref">وسيط سعرنا (' + h.days + ' يوم، ' + h.n + ' قراءة): <b>' + fmt(h.med) + '</b> · أقل ' + fmt(h.min) + ' · ' + txt + '</div>';
+}
+function realDiscount(x){
+  // الخصم الحقيقي = السعر مقابل وسيط سعرنا، وفقط لو عندنا 3 أيام رصد أو أكتر
+  const h = x.hist || {};
+  if (!h.days || h.days < 3 || !h.med) return null;
+  const d = Math.round((h.med - x.price) / h.med * 100);
+  return d > 0 ? d : null;
+}
+// المتاجر اللي بنقرا تقييمها فعلًا: أمازون بس. الباقي استخراجه مش بيجيب تقييم،
+// فبنشيل السطر خالص بدل ما نعرض «مفيش تقييم» على كل كارت.
+const RATED_STORES = new Set(["amazon"]);
+function storeKey(name){
+  const t = String(name || "");
+  if (/أمازون|amazon/i.test(t)) return "amazon";
+  if (/نون|noon/i.test(t)) return "noon";
+  if (/كارفور|carrefour/i.test(t)) return "carrefour";
+  if (/كايرو|cairo/i.test(t)) return "cairosales";
+  if (/دريم|dream/i.test(t)) return "dream";
+  if (/جوميا|jumia/i.test(t)) return "jumia";
+  if (/رنين|raneen/i.test(t)) return "raneen";
+  if (/2B/i.test(t)) return "2b";
+  return "other";
+}
+function ratingChip(x){
+  const r = Number(x.rating || 0);
+  if (r > 0) return '<span class="rate">⭐ ' + r.toFixed(1) + (x.reviews ? ' (' + fmt(x.reviews) + ')' : '') + '</span>';
+  if (RATED_STORES.has(storeKey(x.store))) return '<span class="rate muted">مفيش تقييم على الصفحة</span>';
+  return "";
+}
+function card(x, kind){
+  const store = storeName(x.store);
+  const rd = realDiscount(x);
+  const badge = rd ? '<span class="badge">−' + rd + '٪ عن الوسيط</span>' : '';
+  const was = (x.ref && x.ref > x.price) ? '<div class="was">المتجر كاتب قبل الخصم: <s>' + fmt(x.ref) + '</s> · خصم مكتوب ' + x.save_pct + '٪</div>'
+            : (x.old && x.old > x.price) ? '<div class="was">المتجر كاتب قبل الخصم: <s>' + fmt(x.old) + '</s> · خصم مكتوب ' + x.drop_pct + '٪</div>' : "";
+  const tag = kind === "verified" ? '<span class="tag g">متحقق</span>'
+            : kind === "collecting" ? '<span class="tag b">لسه بنجمع تاريخه</span>'
+            : '<span class="tag w">محتاج مراجعة</span>';
+  const why = x.why ? '<span class="tag">' + esc(x.why) + '</span>' : "";
+  const ownOk = !!(x.own && x.own.days >= 3);
+  const own = ownOk ? '<div class="ref">أقل من وسيطه هو بـ ' + x.own.drop + '% · رصدنا ' + x.own.days + ' يوم</div>' : "";
+  return '<article class="card">' + thumb(x.img, badge) + '<div class="body">'
+    + '<p class="title">' + esc(x.title) + '</p>'
+    + '<div class="pricerow"><span class="price">' + fmt(x.price) + '<small>ج.م</small></span>' + ratingChip(x) + '</div>'
+    + was + (ownOk ? own : refLine(x.hist, x.price)) + spark(x.hist)
+    + '<div class="meta">' + tag + (store ? '<span class="tag">' + esc(store) + '</span>' : '') + why
+    + '<span class="ago">' + ago(x.ts) + '</span></div>'
+    + '<a class="open" href="' + esc(safe(x.link)) + '" target="_blank" rel="noopener">فتح المنتج</a>'
+    + '</div></article>';
+}
 function cmpCard(c){
- const best=c.rows[0].price;
- const rows=c.rows.map(r=>'<tr><td>'+esc(STORE_AR[r.store]||r.store)+'</td><td class="'+(r.price===best?"best":"")+'">'+fmt(r.price)+' ج.م</td><td>'+ago(r.ts)+'</td><td><a class="go" href="'+esc(safeUrl(r.link))+'">فتح</a></td></tr>').join("");
- return'<div class="cmp"><h3>'+esc(c.label)+' <span class="tag w">فرق '+c.gap_pct+"% = "+fmt(c.gap)+' ج.م</span></h3><table>'+rows+"</table></div>"}
+  const best = c.rows[0].price;
+  const rows = c.rows.map(r => '<tr><td>' + esc(storeName(r.store) || r.store) + '</td><td class="' + (r.price === best ? "best" : "") + '">' + fmt(r.price) + ' ج.م</td><td class="ago">' + ago(r.ts) + '</td><td><a href="' + esc(safe(r.link)) + '" target="_blank" rel="noopener">فتح</a></td></tr>').join("");
+  return '<article class="cmp"><h3>' + esc(c.label) + '</h3><span class="gap">فرق ' + c.gap_pct + '% = ' + fmt(c.gap) + ' ج.م</span><table>' + rows + '</table></article>';
+}
+
+const SHOWN = {};
+const PAGE = 18;
+function section(id, title, pill, pillCls, meaning, items, kind){
+  const shown = SHOWN[id] || PAGE;
+  const visible = items.slice(0, shown);
+  const more = items.length > visible.length
+    ? '<div style="padding:10px 0 4px"><button class="chip" data-more="' + id + '" style="width:100%;padding:10px">عرض ' + Math.min(PAGE, items.length - visible.length) + ' كمان من ' + fmt(items.length) + '</button></div>'
+    : "";
+  return '<section id="' + id + '"><div class="shead"><h2>' + title + '</h2><span class="pill ' + pillCls + '">' + pill + '</span></div>'
+    + (meaning ? '<p class="meaning">' + meaning + '</p>' : '')
+    + '<div class="list">' + (visible.length ? visible.map(x => kind === "compare" ? cmpCard(x) : card(x, kind)).join("") : '<div class="empty">لا يوجد شيء في هذا القسم الآن</div>') + '</div>' + more + '</section>';
+}
+
+function filtered(list){
+  const q = ($("#q").value || "").trim().toLowerCase();
+  const sort = $("#sort").value;
+  let out = list.filter(x => {
+    const t = (x.title || x.label || "").toLowerCase();
+    const c = !cat || x.cat === cat;
+    const s = !q || t.includes(q);
+    return c && s;
+  });
+  const key = {new: x => -(x.ts || 0), save: x => -(x.save_pct || x.drop_pct || x.gap_pct || 0), low: x => x.price || 0}[sort] || (x => 0);
+  return out.slice().sort((a, b) => key(a) - key(b));
+}
+
 function render(){
- if(!D){$("#out").innerHTML='<div class="empty">جاري التحميل…</div>';return}
- const q=$("#q").value.trim().toLowerCase(),st=$("#store").value,so=$("#sort").value;
- let list=tab==="deals"?D.deals:tab==="possible"?D.possible:D.compare;
- list=list.filter(x=>(!cat||x.cat===cat)&&(!q||(x.title||x.label||"").toLowerCase().includes(q))&&(!st||(tab==="compare"?x.rows.some(r=>r.store===st):(x.store||"").toLowerCase().includes(st))));
- const keyf={new:x=>-(x.ts||0),save:x=>-(x.save_pct||x.drop_pct||x.gap_pct||0),low:x=>x.price||0,gap:x=>-(x.gap_pct||0)}[so]||(x=>0);
- list=list.slice().sort((a,b)=>keyf(a)-keyf(b));
- $("#info").innerHTML=tab==="possible"?'<div class="note">المتاجر كاتبة إن العروض دي عليها خصم، بس لسه معندناش مرجع كفاية عشان نأكد الخصم من الأسعار اللي سجلناها أو من سعر نفس المنتج في متجر تاني. بنعرضها هنا عشان تراجعها بنفسك، ومش بنبعتها على تيليجرام. لو راجعت عرض، ابعتلنا رقمه وقولنا رأيك.</div>':
-  tab==="compare"?'<div class="note">دي أسعار شفناها خلال آخر ٧٢ ساعة في أكتر من متجر. بنطابق الموديلات تلقائيًا من وصف المنتج، فراجع الموديل والسعر في المتجر قبل ما تعتمد على المقارنة. الأسعار مش لحظية.</div>':
-  '<div class="note g">العروض اللي هنا هي العروض اللي البوت اتأكد منها وقت الفحص وبعتها على تيليجرام. عدد العروض المعروضة: '+list.length+'.</div>';
- $("#out").innerHTML=list.length?list.map(tab==="deals"?dealCard:tab==="possible"?possCard:cmpCard).join(""):'<div class="empty">لا نتائج</div>'}
+  if (!D) return;
+  const V = filtered(D.verified), C = filtered(D.compare), K = filtered(D.collecting), I = filtered(D.inflated), R = filtered(D.review);
+  const total = V.length + K.length + I.length + R.length + C.length;
+  $("#count").textContent = total + " نتيجة";
+  $("#main").innerHTML =
+    section("s-verified", "نزول فعلي في السعر", V.length, "", "السعر أقل من وسيط السعر اللي شفناه بنفسنا، ومعه مقارنة مع متجر تاني أو تاريخ كفاية.", V, "verified")
+    + section("s-compare", "أرخص من المحلات", C.length, "b", "نفس الموديل لقيناه في متجر تاني بسعر أعلى. الأسعار دي من آخر 72 ساعة، مش فحص لحظي.", C, "compare")
+    + section("s-collecting", "لسه بنجمع تاريخه", K.length, "b", "شفنا سعره مرة أو مرتين بس. بنعرضه بدل ما نخبيه، وبنكمل نجمع لحد ما نقدر نحكم عليه.", K, "collecting")
+    + section("s-inflated", "الخصم المكتوب أكبر من الحقيقي", I.length, "w", "صفحة المتجر بتقول خصم كبير، لكن اللي شفناه بنفسنا بيقول إن النزلة أصغر من كده.", I, "review")
+    + section("s-review", "عروض محتاجة مراجعة", R.length, "w", "خصم مكتوب على صفحة المتجر بس لسه من غير مرجع من عندنا. راجعها بنفسك.", R, "review");
+}
+
 function setup(){
- const so=$("#sort");so.innerHTML=tab==="compare"?'<option value="gap">أكبر فرق</option>':tab==="deals"?'<option value="new">الأحدث</option><option value="save">أعلى خصم</option><option value="low">الأرخص</option>':'<option value="save">أعلى خصم ظاهر</option><option value="new">الأحدث</option><option value="low">الأرخص</option>';
- const src=tab==="deals"?D.deals:tab==="possible"?D.possible:D.compare;
- const cats=[...new Set(src.map(x=>x.cat))].filter(Boolean);
- $("#chips").innerHTML='<span class="chip on" data-c="">الكل</span>'+cats.map(c=>'<span class="chip" data-c="'+esc(c)+'">'+esc(D.cat_labels[c]||c)+"</span>").join("");
- const stores=new Set();src.forEach(x=>{if(tab==="compare")x.rows.forEach(r=>stores.add(r.store));else if(x.store)stores.add(x.store)});
- $("#store").innerHTML='<option value="">كل المتاجر</option>'+[...stores].map(s=>'<option value="'+esc(tab==="compare"?s:s.split(" ")[0])+'">'+esc(STORE_AR[s]||s)+"</option>").join("");
- cat="";render()}
-document.addEventListener("click",e=>{
- const t=e.target.closest(".tab");if(t){document.querySelectorAll(".tab").forEach(x=>x.classList.remove("on"));t.classList.add("on");tab=t.dataset.t;if(D)setup();return}
- const c=e.target.closest(".chip");if(c){document.querySelectorAll(".chip").forEach(x=>x.classList.remove("on"));c.classList.add("on");cat=c.dataset.c;render()}});
-["q","store","sort"].forEach(i=>$("#"+i).addEventListener("input",render));
-fetch("data.json?"+Date.now()).then(r=>r.json()).then(j=>{D=j;$("#gen").textContent="· آخر تحديث "+ago(j.generated);const h=j.health||{};if(h.run){let t="آخر مسح #"+h.run+": قرأ أمازون "+fmt(h.amazon_raw||0)+" / نون "+fmt(h.noon_raw||0)+" · أُرسل "+(h.sent||0);const sl=[h.amazon_backoff>0?"أمازون":0,h.noon_backoff>0?"نون":0].filter(Boolean).join(" و ");if(sl)t+=" · تباطؤ: "+sl;$("#health").textContent=t}setup()}).catch(()=>{$("#out").innerHTML='<div class="empty">تعذر تحميل البيانات</div>'});
-render();
+  const cats = [...new Set([...(D.verified||[]), ...(D.collecting||[]), ...(D.inflated||[]), ...(D.review||[]), ...(D.compare||[])].map(x => x.cat))].filter(Boolean);
+  $("#chips").innerHTML = '<span class="chip on" data-c="">الكل</span>' + cats.map(c => '<span class="chip" data-c="' + esc(c) + '">' + esc((D.cat_labels||{})[c] || c) + '</span>').join("");
+  const tiles = [
+    ["s-verified", (D.verified||[]).length, "نزول فعلي", ""],
+    ["s-compare", (D.compare||[]).length, "أرخص من المحلات", ""],
+    ["s-collecting", (D.collecting||[]).length, "لسه بنجمع تاريخه", "w"],
+    ["s-inflated", (D.inflated||[]).length, "خصم مبالغ فيه", "w"],
+    ["s-review", (D.review||[]).length, "محتاج مراجعة", "w"]
+  ];
+  $("#stats").innerHTML = tiles.map(t => '<div class="tile ' + t[3] + '" data-go="' + t[0] + '"><b>' + fmt(t[1]) + '</b><span>' + t[2] + '</span></div>').join("");
+  render();
+}
+
+document.addEventListener("click", e => {
+  const tile = e.target.closest("[data-go]");
+  if (tile) { const el = document.getElementById(tile.dataset.go); if (el) el.scrollIntoView({behavior:"smooth", block:"start"}); return; }
+  const more = e.target.closest("[data-more]");
+  if (more) { SHOWN[more.dataset.more] = (SHOWN[more.dataset.more] || PAGE) + PAGE; render(); return; }
+  const chip = e.target.closest(".chip");
+  if (chip) {
+    document.querySelectorAll(".chip").forEach(c => c.classList.remove("on"));
+    chip.classList.add("on");
+    cat = chip.dataset.c || "";
+    render();
+  }
+});
+$("#q").addEventListener("input", render);
+$("#sort").addEventListener("change", render);
+
+// يقرأ بيانات الموقع الحيّة لما تكون بقت شايلة السلال الجديدة، ويرجع للنسخة المحلية قبل كده
+function load(url){ return fetch(url + "?" + Date.now()).then(r => r.ok ? r.json() : Promise.reject()); }
+load("../data.json").then(j => (j && Array.isArray(j.collecting)) ? j : Promise.reject())
+  .catch(() => load("data.json"))
+  .then(j => {
+    // بيانات الموقع الحيّة بتسمّي العروض المتحققة deals، والنسخة المحلية بتسميها verified — نوحّد الاسمين
+    D = j;
+    D.verified = D.verified || D.deals || [];
+    D.compare = D.compare || []; D.collecting = D.collecting || [];
+    D.inflated = D.inflated || []; D.review = D.review || [];
+    $("#up").textContent = "آخر تحديث " + ago(j.generated);
+    setup();
+  })
+  .catch(() => { $("#main").innerHTML = '<div class="empty">تعذر تحميل البيانات</div>'; });
 </script>
 </body>
 </html>
