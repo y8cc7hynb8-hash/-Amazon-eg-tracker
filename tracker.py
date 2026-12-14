@@ -4240,6 +4240,9 @@ def _fetch_and_extract_task(
 # المنطق: العنوان يطابق كل مجموعات الكلمات (all) ولا يحتوي أي كلمة استبعاد (none)، والسعر ضمن min/max، وإن وُجد drop_pct يجب أن يكون
 # السعر أقل من وسيط 30 يوماً لنفس الرابط بهذه النسبة (3+ أيام رصد). لا يُرسل شيء قبل إعادة فحص صفحة المتجر نفسها (حجب = غير مؤكد = لا إرسال).
 WATCH_MAX_PER_RUN = 6
+# V52.28 (قرار المستخدم 13 ديسمبر، تنفيذ 14 ديسمبر): قاعدة واحدة لكل المنتجات بدل قوائم منفصلة
+WL_ALL_MIN = 500      # أرضية واحدة لكل المنتجات (جنيه)
+WL_ALL_DROP = 7       # نسبة الهبوط المطلوبة عن وسيط سعرنا لنفس المنتج
 WATCH_DIAG: Counter = Counter()
 
 
@@ -4285,6 +4288,10 @@ def _watchlist_run(items: List[dict], history: dict, state: dict, rules: dict, n
     if SAT:
         return 0
     wl = _wl_load()
+    # V52.28: قاعدة «كل المنتجات» مبنية في الكود لا في السرّ، فتفضل شغالة مهما كانت قوائمه الخاصة.
+    # أي منتج من 500 جنيه وطالع، أقل من وسيط سعره عندنا بـ7% أو أكتر، وعنده 3 أيام رصد على الأقل.
+    if not any(str(w.get("id")) == "all" for w in wl):
+        wl = list(wl) + [{"id": "all", "name": "كل المنتجات", "all": [], "none": [], "min": WL_ALL_MIN, "drop_pct": WL_ALL_DROP}]
     WATCH_DIAG["configured"] = len(wl)   # V51.2: يظهر في stats.json للتأكد أن السرّ محمَّل والمنطق يعمل
     WATCH_DIAG["scanned"] = len(items)
     if not wl:
@@ -4335,6 +4342,7 @@ def _watchlist_run(items: List[dict], history: dict, state: dict, rules: dict, n
                         WATCH_DIAG["above_max_" + _wid] += 1
                     continue
                 hs = {}
+                med = 0
                 if safe_int(w.get("drop_pct")) > 0:
                     hs = record_and_analyze_history(history, state, rules, hashlib.md5(clean.encode()).hexdigest()[:16], clean, p, now, allow_write=False)
                     med, od = safe_int(hs.get("median_30d")), safe_int(hs.get("obs_days_30d"))
@@ -4376,7 +4384,11 @@ def _watchlist_run(items: List[dict], history: dict, state: dict, rules: dict, n
                     WATCH_DIAG["already_sent_as_deal"] += 1
                     WATCH_DIAG["already_sent_" + _wid] += 1
                     continue
-                score = (p / mx) if mx else 0.5
+                # V52.28: قوائمه الخاصة أولاً دائمًا (أسبقية −1)، وبعدها «كل المنتجات» بترتيب أكبر هبوط أولاً
+                if _wid == "all":
+                    score = (p / med) if med > 0 else 0.5
+                else:
+                    score = ((p / mx) if mx else 0.5) - 1.0
                 cands.append((score, it, {"w": w, "wh": wh, "clean": clean, "hs": hs}))
                 seen_links.add(clean)
                 break
@@ -4400,14 +4412,18 @@ def _watchlist_run(items: List[dict], history: dict, state: dict, rules: dict, n
             continue
         price = own_p
         hs = meta["hs"]
-        lines = [f"🎯 <b>قائمة المتابعة — {htmllib.escape(str(it.get('store', '')))}</b>",
+        _is_all = str(w.get("id")) == "all"
+        lines = [f"🎯 <b>{'انخفاض سعر' if _is_all else 'قائمة المتابعة'} — {htmllib.escape(str(it.get('store', '')))}</b>",
                  f"📦 {htmllib.escape(str(it['title']))}",
                  f"💰 السعر الآن (مؤكد من صفحة المتجر): <b>{price:,} ج.م</b>"]
         if mx:
             lines.append(f"📏 تحت حدك: {mx:,} ج.م")
         if hs and safe_int(hs.get("median_30d")) > price:
             lines.append(f"📉 وسيط آخر 30 يوم ({safe_int(hs.get('obs_days_30d'))} أيام رصد): {safe_int(hs.get('median_30d')):,} ج.م (نزل {round((safe_int(hs['median_30d']) - price) * 100 / safe_int(hs['median_30d']))}%)")
-        lines.append("⚠️ <i>تنبيه سعر لمنتج تتابعه، لم نقارنه بمتاجر أخرى. راجع المواصفات قبل الشراء.</i>")
+        if _is_all:
+            lines.append("⚠️ <i>انخفاض عن وسيط سجل أسعارنا لنفس المنتج (٣ أيام رصد أو أكتر). مش مقارنة بمتاجر تانية — راجع المواصفات قبل الشراء.</i>")
+        else:
+            lines.append("⚠️ <i>تنبيه سعر لمنتج تتابعه، لم نقارنه بمتاجر أخرى. راجع المواصفات قبل الشراء.</i>")
         lines.append(f"🔗 {sanitize_url(it['link'])}")
         msg_id = send_telegram_deal("\n".join(lines), meta["wh"])
         if msg_id is not None:

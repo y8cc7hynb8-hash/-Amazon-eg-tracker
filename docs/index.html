@@ -217,7 +217,8 @@ function refLine(h, price){
     return '<div class="ref">رصدنا <b>' + h.days + '</b> يوم و' + h.n + ' قراءة سعر — لسه مش كفاية لحكم، وبنكمل نجمع.</div>';
   }
   const diff = Math.round((h.med - price) / h.med * 100);
-  const txt = diff > 0 ? "أرخص من وسيطنا بـ" + diff + "%" : diff < 0 ? "أغلى من وسيطنا بـ" + (-diff) + "%" : "عند وسيطنا";
+  // V52.29: صياغة معتمدة من المستخدم + فوق الوسيط بدون رقم (النسبة الكبيرة غالبًا اختلاف موديل مش صفقة)
+  const txt = diff > 0 ? "السعر أقل بـ" + diff + "٪ من السعر الوسيط للمنتج" : diff < 0 ? "السعر أعلى من وسيطه" : "السعر عند السعر الوسيط للمنتج";
   return '<div class="ref">وسيط سعرنا (' + h.days + ' يوم، ' + h.n + ' قراءة): <b>' + fmt(h.med) + '</b> · أقل ' + fmt(h.min) + ' · ' + txt + '</div>';
 }
 function realDiscount(x){
