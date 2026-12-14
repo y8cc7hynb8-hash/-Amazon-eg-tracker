@@ -4396,15 +4396,27 @@ def _watchlist_run(items: List[dict], history: dict, state: dict, rules: dict, n
             continue
     cands.sort(key=lambda x: x[0])
     sent = 0
-    for _s, it, meta in cands[:12]:
+    # V52.30: بعد ما دخلت قاعدة «كل المنتجات»، أول ١٢ مرشح بقوا كلهم من متاجر بتحجب الفحص (2B/رنين)،
+    # فالمسحة كانت بتحاول ١٢ مرة كلهم غير مؤكدين وما ترسلش حاجة أبدًا. الحل: نجرب ٣٠ مرشح بدل ١٢،
+    # وأول ما متجر يفشل في التحقق نتخطى باقي مرشحيه في نفس المسحة — فنوصل للمتاجر اللي بترد فعلًا.
+    _dead_stores: Set[str] = set()
+    attempts = 0
+    for _s, it, meta in cands[:30]:
         if sent >= WATCH_MAX_PER_RUN:
             break
         w = meta["w"]
+        _st = str(it.get("store", ""))
+        if _st and _st in _dead_stores:
+            WATCH_DIAG["skipped_dead_store"] += 1
+            continue
         probe = dict(it)
         probe["clean_link"] = meta["clean"]
+        attempts += 1
         own_p, _old = recheck_own_prices(probe)
         if own_p <= 0:
             WATCH_DIAG["own_page_unreachable"] += 1
+            if _st:
+                _dead_stores.add(_st)
             continue
         mx = safe_int(w.get("max"))
         if own_p > safe_int(it["price"]) * 1.03 or (mx and own_p > mx):
