@@ -4813,6 +4813,7 @@ def main() -> None:
                     continue
                 if not _html:
                     RESCAN_DIAG["blocked"] += 1
+                    RESCAN_DIAG["blocked_" + _c["sid"]] += 1
                     _rs_fail[_c["sid"]] = _rs_fail.get(_c["sid"], 0) + 1
                     continue
                 _p = extract_price_from_product_page(_html, _c["sid"])
@@ -4820,6 +4821,7 @@ def main() -> None:
                 _t = _rescan_title_from_html(_html)
                 if _p <= 0 or len(_t) < 8:
                     RESCAN_DIAG["no_price_or_title"] += 1
+                    RESCAN_DIAG["noprice_" + _c["sid"]] += 1
                     continue
                 if abs(_p - _c["price"]) > _c["price"] * 0.03:
                     RESCAN_DIAG["price_moved"] += 1
@@ -4827,6 +4829,7 @@ def main() -> None:
                 _ident = analyze_product_identity(_t)
                 if not _ident.get("exact_model"):
                     RESCAN_DIAG["no_identity"] += 1
+                    RESCAN_DIAG["noident_" + _c["sid"]] += 1
                     continue
                 _sname = next((x["name"] for x in stores if x["id"] == _c["sid"]), _c["sid"])
                 items_by_store[_c["sid"]].append({
