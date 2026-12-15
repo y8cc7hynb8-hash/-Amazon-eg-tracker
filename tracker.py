@@ -4788,10 +4788,14 @@ def main() -> None:
                 if _c["link"] in _rs_seen:
                     RESCAN_DIAG["deduped"] += 1
                     continue
-                _rs_try += 1
                 RESCAN_DIAG["attempted"] += 1
                 ark_budget[0] -= 1
-                _html, _vp = smart_fetch(_c["link"], _c["sid"], is_amazon=(_c["sid"] == "amazon"), fast_mode=False, allow_proxy=False)
+                try:
+                    _html, _vp = smart_fetch(_c["link"], _c["sid"], is_amazon=(_c["sid"] == "amazon"), fast_mode=False, allow_proxy=False)
+                except Exception as _fe:
+                    RESCAN_DIAG["fetch_err"] += 1
+                    log(f"⚠ إعادة فحص: {type(_fe).__name__}")
+                    continue
                 if not _html:
                     RESCAN_DIAG["blocked"] += 1
                     continue
