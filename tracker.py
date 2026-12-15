@@ -696,7 +696,7 @@ def _commit_satellite(state: dict, base_keys: Set[str]) -> bool:
 
 # V52.33 (طلب المستخدم 15 ديسمبر): تقييمات نون — قوائم نون مالهاش تقييم في HTML،
 # فبنجيبه من نفس API اللي صفحة نون بتستخدمه (بحث بالـ SKU) ونحطه على كروت الموقع.
-NOON_RATING_MAX_PER_SCAN = 60
+NOON_RATING_MAX_PER_SCAN = 40
 NOON_RATING_DIAG: Counter = Counter()
 _NOON_RATING_CACHE: Dict[str, Tuple[float, int]] = {}
 
@@ -724,9 +724,9 @@ def _noon_rating_lookup(sku: str) -> Tuple[float, int]:
             if _attempt == 1 and HAS_CFFI:   # نفس مسار الفحص اللي بيشتغل مع نون في المسحة العادية
                 r = cffi_requests.get(_url, params={"q": sku.lower(), "limit": 5},
                                       headers={"Accept": "application/json", "Accept-Language": AR_LANG},
-                                      impersonate="chrome120", timeout=12)
+                                      impersonate="chrome120", timeout=6)
             else:
-                r = requests.get(_url, params={"q": sku.lower(), "limit": 5}, headers=_hdr, timeout=12)
+                r = requests.get(_url, params={"q": sku.lower(), "limit": 5}, headers=_hdr, timeout=6)
             NOON_RATING_DIAG["st_" + str(r.status_code)] += 1
             if r.status_code == 200:
                 _payload = r.json()
@@ -751,11 +751,16 @@ def _noon_rating_lookup(sku: str) -> Tuple[float, int]:
     return res
 
 
-def _enrich_noon_ratings(limit: int = NOON_RATING_MAX_PER_SCAN) -> None:
-    """يحط تقييم نون على كروت الموقع اللي هتتعرض، بحد أقصى لكل مسحة. أي فشل = الكارت يفضل من غير تقييم."""
+def _enrich_noon_ratings(limit: int = NOON_RATING_MAX_PER_SCAN, budget_s: float = 75.0) -> None:
+    """يحط تقييم نون على كروت الموقع اللي هتتعرض، بحد أقصى لكل مسحة وبميزانية وقت صارمة.
+    أي فشل أو انتهاء وقت = الكارت يفضل من غير تقييم، والمسحة تكمل عادي."""
     done = 0
+    _t0 = time.time()
     for clean, e in list(SITE_POSSIBLE.items()):
         if done >= limit:
+            break
+        if time.time() - _t0 > budget_s:
+            NOON_RATING_DIAG["budget_stop"] += 1
             break
         try:
             if not isinstance(e, dict) or safe_float(e.get("rating")) > 0:
