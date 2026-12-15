@@ -694,9 +694,96 @@ def _commit_satellite(state: dict, base_keys: Set[str]) -> bool:
         return False
 
 
+# V52.33 (طلب المستخدم 15 ديسمبر): تقييمات نون — قوائم نون مالهاش تقييم في HTML،
+# فبنجيبه من نفس API اللي صفحة نون بتستخدمه (بحث بالـ SKU) ونحطه على كروت الموقع.
+NOON_RATING_MAX_PER_SCAN = 60
+NOON_RATING_DIAG: Counter = Counter()
+_NOON_RATING_CACHE: Dict[str, Tuple[float, int]] = {}
+
+
+def _noon_sku_from_link(link: str) -> str:
+    m = re.search(r"/([A-Za-z0-9]{8,})/p/?$", (link or "").split("?")[0].rstrip("/"), re.I)
+    return m.group(1).upper() if m else ""
+
+
+def _noon_rating_lookup(sku: str) -> Tuple[float, int]:
+    """تقييم منتج نون من API البحث بالـ SKU. بيرجع (0,0) لو مش متاح — مش بيخترع رقم."""
+    if not sku:
+        return (0.0, 0)
+    if sku in _NOON_RATING_CACHE:
+        return _NOON_RATING_CACHE[sku]
+    res: Tuple[float, int] = (0.0, 0)
+    _url = "https://www.noon.com/_svc/catalog/api/v3/u/search"
+    _hdr = {"Accept": "application/json", "Accept-Language": AR_LANG,
+            "User-Agent": random.choice(UA_LIST) if UA_LIST else "Mozilla/5.0"}
+    _payload = None
+    for _attempt in range(2):
+        try:
+            if _attempt == 1 and HAS_CFFI:   # نفس مسار الفحص اللي بيشتغل مع نون في المسحة العادية
+                r = cffi_requests.get(_url, params={"q": sku.lower(), "limit": 5},
+                                      headers={"Accept": "application/json", "Accept-Language": AR_LANG},
+                                      impersonate="chrome120", timeout=12)
+            else:
+                r = requests.get(_url, params={"q": sku.lower(), "limit": 5}, headers=_hdr, timeout=12)
+            if r.status_code == 200:
+                _payload = r.json()
+                break
+        except Exception:
+            continue
+    try:
+        if _payload:
+            for h in (_payload.get("hits") or []):
+                if str(h.get("sku") or "").upper() != sku:
+                    continue
+                pr = h.get("product_rating") or {}
+                val = safe_float(pr.get("value"))
+                cnt = safe_int(pr.get("count"))
+                if 0 < val <= 5:
+                    res = (round(val, 1), cnt)
+                break
+    except Exception:
+        res = (0.0, 0)
+    _NOON_RATING_CACHE[sku] = res
+    return res
+
+
+def _enrich_noon_ratings(limit: int = NOON_RATING_MAX_PER_SCAN) -> None:
+    """يحط تقييم نون على كروت الموقع اللي هتتعرض، بحد أقصى لكل مسحة. أي فشل = الكارت يفضل من غير تقييم."""
+    done = 0
+    for clean, e in list(SITE_POSSIBLE.items()):
+        if done >= limit:
+            break
+        try:
+            if not isinstance(e, dict) or safe_float(e.get("rating")) > 0:
+                continue
+            if "نون" not in str(e.get("store") or ""):
+                continue
+            sku = _noon_sku_from_link(str(e.get("link") or clean))
+            if not sku:
+                NOON_RATING_DIAG["no_sku"] += 1
+                continue
+            val, cnt = _noon_rating_lookup(sku)
+            done += 1
+            NOON_RATING_DIAG["attempted"] += 1
+            if val > 0:
+                e["rating"] = val
+                e["reviews"] = cnt
+                NOON_RATING_DIAG["ok"] += 1
+            else:
+                NOON_RATING_DIAG["fail"] += 1
+        except Exception:
+            NOON_RATING_DIAG["err"] += 1
+    if NOON_RATING_DIAG:
+        log(f"⭐ تقييمات نون: {dict(NOON_RATING_DIAG)}")
+
+
 def commit_state(state: dict, history: dict, rules: dict, market_index: dict) -> bool:
     if SAT:
         return _commit_satellite(state, SAT_BASE_KEYS)
+    try:   # V52.33: تقييمات نون قبل التصدير (حد أقصى لكل مسحة)
+        _enrich_noon_ratings()
+    except Exception as _nr:
+        log(f"⚠ تقييمات نون: {type(_nr).__name__}")
     try:   # V49.0: موقع العروض — أي خطأ هنا لا يمس البوت
         import site_export
         site_export.export_site(state, history, market_index, SITE_POSSIBLE)
@@ -5323,7 +5410,7 @@ def main() -> None:
                                   "rejects": dict(d_["reject_reasons"]),
                                   "fetch_fail": dict(FETCH_FAIL.get(sid_, {})),
                                   "backoff_s": round(BOT_BACKOFF.get(sid_, 0), 1)} for sid_, d_ in store_diag.items()},
-                "ark_discovery": dict(ARK_DISC_DIAG), "tg_leads": dict(TG_LEAD_DIAG), "ark_oracle": dict(ARK_ORACLE_DIAG), "watch": dict(WATCH_DIAG), "browser": dict(BROWSER_DIAG), "browser_used": _BROWSER.get("which", ""),
+                "ark_discovery": dict(ARK_DISC_DIAG), "tg_leads": dict(TG_LEAD_DIAG), "ark_oracle": dict(ARK_ORACLE_DIAG), "watch": dict(WATCH_DIAG), "noon_rating": dict(NOON_RATING_DIAG), "browser": dict(BROWSER_DIAG), "browser_used": _BROWSER.get("which", ""),
                 "lowqta": dict(LQ_DIAG),
                 "by_cat": dict(CAT_DIAG),
                 "kw_raw": dict(KW_RAW),
