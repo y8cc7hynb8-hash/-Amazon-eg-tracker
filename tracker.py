@@ -714,7 +714,9 @@ def _noon_rating_lookup(sku: str) -> Tuple[float, int]:
         return _NOON_RATING_CACHE[sku]
     res: Tuple[float, int] = (0.0, 0)
     _url = "https://www.noon.com/_svc/catalog/api/v3/u/search"
-    _hdr = {"Accept": "application/json", "Accept-Language": AR_LANG,
+    _hdr = {"Accept": "application/json, text/plain, */*", "Accept-Language": AR_LANG,
+            "Referer": "https://www.noon.com/egypt-ar/", "Origin": "https://www.noon.com",
+            "x-requested-with": "XMLHttpRequest",
             "User-Agent": random.choice(UA_LIST) if UA_LIST else "Mozilla/5.0"}
     _payload = None
     for _attempt in range(2):
@@ -725,13 +727,15 @@ def _noon_rating_lookup(sku: str) -> Tuple[float, int]:
                                       impersonate="chrome120", timeout=12)
             else:
                 r = requests.get(_url, params={"q": sku.lower(), "limit": 5}, headers=_hdr, timeout=12)
+            NOON_RATING_DIAG["st_" + str(r.status_code)] += 1
             if r.status_code == 200:
                 _payload = r.json()
                 break
         except Exception:
             continue
     try:
-        if _payload:
+        if _payload is not None:
+            NOON_RATING_DIAG["hits_" + ("some" if (_payload.get("hits") or []) else "none")] += 1
             for h in (_payload.get("hits") or []):
                 if str(h.get("sku") or "").upper() != sku:
                     continue
