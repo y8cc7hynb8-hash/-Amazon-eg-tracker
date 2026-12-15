@@ -3592,6 +3592,8 @@ def extract_carrefour_items(html_text: str, custom_blocked: Set[str], custom_big
 RESCAN_QUEUE_PER_SCAN = 20
 RESCAN_MAX_AGE_S = 3 * 86400
 RESCAN_MIN_PRICE = 500      # نفس أرضية قاعدة كل المنتجات: أقل من كده النسبة الكبيرة بتطلع ضوضاء (٦٥ جنيه مقابل وسيط ١٣٠)
+RESCAN_PER_STORE = 8        # سقف لكل متجر في الطابور، عشان متجر واحد بيحجب ما يبلعش الطابور كله
+RESCAN_STORE_FAILS = 2      # بعد محاولتين محجوبتين من نفس المتجر في المسحة، نتخطى باقي مرشحيه
 RESCAN_DIAG: Counter = Counter()
 RESCAN_DOMAIN_SID = (
     ("amazon.eg", "amazon"), ("noon.com", "noon"), ("jumia", "jumia"), ("carrefour", "carrefour"),
@@ -3663,7 +3665,16 @@ def _rescan_queue(history: dict, state: dict, now: int, allowed_sids: Set[str], 
         except Exception:
             continue
     out.sort(key=lambda x: -x["drop"])
-    return out[:limit]
+    _per: Dict[str, int] = defaultdict(int)
+    _picked: List[dict] = []
+    for _x in out:
+        if len(_picked) >= limit:
+            break
+        if _per[_x["sid"]] >= RESCAN_PER_STORE:
+            continue
+        _per[_x["sid"]] += 1
+        _picked.append(_x)
+    return _picked
 
 
 def recheck_own_prices(cand: dict) -> Tuple[int, int]:
@@ -4779,6 +4790,7 @@ def main() -> None:
             _rs_sids = {sid_ for sid_, lst_ in items_by_store.items() if lst_}
             _rs_seen = {str(_it.get("link") or "").split("?")[0].rstrip("/").lower()
                         for _lst in items_by_store.values() for _it in _lst}
+            _rs_fail: Dict[str, int] = {}
             _q_all = _rescan_queue(history, state, now, _rs_sids, 200)
             RESCAN_DIAG["queue_size"] = len(_q_all)
             for _c in _q_all[:RESCAN_QUEUE_PER_SCAN]:
@@ -4787,6 +4799,9 @@ def main() -> None:
                     break
                 if _c["link"] in _rs_seen:
                     RESCAN_DIAG["deduped"] += 1
+                    continue
+                if _rs_fail.get(_c["sid"], 0) >= RESCAN_STORE_FAILS:
+                    RESCAN_DIAG["store_capped"] += 1
                     continue
                 RESCAN_DIAG["attempted"] += 1
                 ark_budget[0] -= 1
@@ -4798,6 +4813,7 @@ def main() -> None:
                     continue
                 if not _html:
                     RESCAN_DIAG["blocked"] += 1
+                    _rs_fail[_c["sid"]] = _rs_fail.get(_c["sid"], 0) + 1
                     continue
                 _p = extract_price_from_product_page(_html, _c["sid"])
                 _o = extract_old_price_from_product_page(_html, _c["sid"])
