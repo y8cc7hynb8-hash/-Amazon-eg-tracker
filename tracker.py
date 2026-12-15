@@ -3587,6 +3587,85 @@ def extract_carrefour_items(html_text: str, custom_blocked: Set[str], custom_big
     return items
 
 
+# V52.31: طابور «قريب من الشرط» — سلع مستوفية شرط التاريخ بالحرف (أقل سعر ٣٠ يوم + هبوط ١٠–٥٥٪)
+# لكن المسحات مش بترجع لها لأنها بتلف على كلمات مفتاحية. بنعيد فحصها من نفس ميزانية طلبات الإثبات.
+RESCAN_QUEUE_PER_SCAN = 20
+RESCAN_MAX_AGE_S = 3 * 86400
+RESCAN_MIN_PRICE = 500      # نفس أرضية قاعدة كل المنتجات: أقل من كده النسبة الكبيرة بتطلع ضوضاء (٦٥ جنيه مقابل وسيط ١٣٠)
+RESCAN_DIAG: Counter = Counter()
+RESCAN_DOMAIN_SID = (
+    ("amazon.eg", "amazon"), ("noon.com", "noon"), ("jumia", "jumia"), ("carrefour", "carrefour"),
+    ("2b.com", "2b"), ("2b.", "2b"), ("raneen", "raneen"), ("dream2000", "dream2000"), ("cairosales", "cairosales"),
+)
+
+
+def _rescan_sid(link: str) -> str:
+    l = (link or "").lower()
+    for dom, sid in RESCAN_DOMAIN_SID:
+        if dom in l:
+            return sid
+    return ""
+
+
+def _rescan_title_from_html(html_txt: str) -> str:
+    """عنوان المنتج من صفحة المتجر نفسها (og:title أولاً، وإلا title) مع شيل اسم المتجر من آخر العنوان."""
+    m = re.search(r'<meta[^>]+property=["\']og:title["\'][^>]+content=["\']([^"\']{5,300})', html_txt or "", re.I)
+    if not m:
+        m = re.search(r'<meta[^>]+content=["\']([^"\']{5,300})["\'][^>]+property=["\']og:title["\']', html_txt or "", re.I)
+    if not m:
+        m = re.search(r"<title[^>]*>(.*?)</title>", html_txt or "", re.I | re.S)
+    if not m:
+        return ""
+    t = htmllib.unescape(re.sub(r"\s+", " ", m.group(1))).strip()
+    parts = [x.strip() for x in re.split(r"\s[|\-–]\s", t) if x.strip()]
+    junk = ("نون", "امازون", "أمازون", "جوميا", "كارفور", "رنين", "دريم", "cairo", "noon", "amazon", "jumia", "carrefour", "raneen", "dream")
+    while len(parts) > 1 and any(j in parts[-1].lower() for j in junk):
+        parts.pop()
+    return (" | ".join(parts) if parts else t)[:300]
+
+
+def _rescan_queue(history: dict, state: dict, now: int, allowed_sids: Set[str], limit: int) -> List[dict]:
+    out: List[dict] = []
+    for link, v in (history or {}).items():
+        try:
+            if not isinstance(v, dict):
+                continue
+            pts = v.get("pts") or []
+            if len(pts) < 3:
+                continue
+            lts, lp = pts[-1]
+            if not lp or lp <= 0 or now - lts > RESCAN_MAX_AGE_S:
+                continue
+            if lp < RESCAN_MIN_PRICE:
+                continue
+            sid = _rescan_sid(link)
+            if not sid or sid not in allowed_sids:
+                continue
+            clean = link.split("?")[0].rstrip("/").lower()
+            h16 = hashlib.md5(clean.encode()).hexdigest()[:16]
+            if state.get(h16) or state.get(h16[:15] + "x"):
+                continue
+            days: Dict[int, int] = {}
+            for t, p in pts:
+                if p and p > 0 and now - t <= 30 * 86400:
+                    days[t // 86400] = p
+            if len(days) < 3:
+                continue
+            vals = list(days.values())
+            med = int(statistics.median(vals))
+            mn = min(vals)
+            if med <= 0 or not (med > lp and lp <= mn):
+                continue
+            drop = (med - lp) * 100.0 / med
+            if drop < 10 or drop > 55:
+                continue
+            out.append({"link": clean, "price": lp, "sid": sid, "drop": drop})
+        except Exception:
+            continue
+    out.sort(key=lambda x: -x["drop"])
+    return out[:limit]
+
+
 def recheck_own_prices(cand: dict) -> Tuple[int, int]:
     """إعادة فحص صفحة المنتج نفسها مباشرة (بدون بروكسي/كاش) قبل أي إرسال. يرجع (السعر الحالي، السعر المشطوب)."""
     link = cand.get("clean_link") or cand.get("link", "")
@@ -4694,6 +4773,56 @@ def main() -> None:
         pre_candidates: List[dict] = []
         ark_budget = [ARK_MARKET_BUDGET]
         ark_store_used: Dict[str, int] = defaultdict(int)
+
+        # V52.31: إعادة فحص «قريب من الشرط» — صفحات من نفس ميزانية الإثبات، وبلا تكرار مع أي سلعة اتفحصت في المسحة.
+        try:
+            _rs_sids = {sid_ for sid_, lst_ in items_by_store.items() if lst_}
+            _rs_seen = {str(_it.get("link") or "").split("?")[0].rstrip("/").lower()
+                        for _lst in items_by_store.values() for _it in _lst}
+            _q_all = _rescan_queue(history, state, now, _rs_sids, 200)
+            RESCAN_DIAG["queue_size"] = len(_q_all)
+            for _c in _q_all[:RESCAN_QUEUE_PER_SCAN]:
+                if ark_budget[0] <= 0:
+                    RESCAN_DIAG["budget_out"] += 1
+                    break
+                if _c["link"] in _rs_seen:
+                    RESCAN_DIAG["deduped"] += 1
+                    continue
+                _rs_try += 1
+                RESCAN_DIAG["attempted"] += 1
+                ark_budget[0] -= 1
+                _html, _vp = smart_fetch(_c["link"], _c["sid"], is_amazon=(_c["sid"] == "amazon"), fast_mode=False, allow_proxy=False)
+                if not _html:
+                    RESCAN_DIAG["blocked"] += 1
+                    continue
+                _p = extract_price_from_product_page(_html, _c["sid"])
+                _o = extract_old_price_from_product_page(_html, _c["sid"])
+                _t = _rescan_title_from_html(_html)
+                if _p <= 0 or len(_t) < 8:
+                    RESCAN_DIAG["no_price_or_title"] += 1
+                    continue
+                if abs(_p - _c["price"]) > _c["price"] * 0.03:
+                    RESCAN_DIAG["price_moved"] += 1
+                    continue
+                _ident = analyze_product_identity(_t)
+                if not _ident.get("exact_model"):
+                    RESCAN_DIAG["no_identity"] += 1
+                    continue
+                _sname = next((x["name"] for x in stores if x["id"] == _c["sid"]), _c["sid"])
+                items_by_store[_c["sid"]].append({
+                    "title": _t, "price": _p, "old": _o, "link": _c["link"], "store": _sname,
+                    "canonical_seller": _c["sid"], "sid": _c["sid"], "page_sid": _c["sid"], "via_proxy": False,
+                    "sig": _ident["sig"], "lookup_keys": _ident["lookup_keys"], "variant_key": _ident["variant_key"],
+                    "search_query": _ident["search_query"], "core_tokens": _ident["core_tokens"], "specs": _ident["specs"],
+                    "exact_model": True, "brand": _ident["brand"], "category": _ident["category"],
+                    "kw": "rescan_near_bar", "rating": 0, "reviews": 0,
+                })
+                _rs_seen.add(_c["link"])
+                RESCAN_DIAG["added"] += 1
+            if RESCAN_DIAG:
+                log(f"♻️ إعادة فحص قريب من الشرط: {dict(RESCAN_DIAG)}")
+        except Exception as _e:
+            log(f"⚠ خطأ طابور إعادة الفحص: {_e}")
 
         for st in stores:
             sid, sname = st["id"], st["name"]
