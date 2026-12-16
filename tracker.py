@@ -717,6 +717,7 @@ def _noon_rating_lookup(sku: str) -> Tuple[float, int]:
     _hdr = {"Accept": "application/json", "Accept-Language": AR_LANG,
             "User-Agent": random.choice(UA_LIST) if UA_LIST else "Mozilla/5.0"}
     _payload = None
+    _definitive = False
     for _attempt in range(2):
         try:
             if _attempt == 1 and HAS_CFFI:   # نفس مسار الفحص اللي بيشتغل مع نون في المسحة العادية
@@ -733,6 +734,7 @@ def _noon_rating_lookup(sku: str) -> Tuple[float, int]:
             continue
     try:
         if _payload is not None:
+            _definitive = True
             NOON_RATING_DIAG["hits_" + ("some" if (_payload.get("hits") or []) else "none")] += 1
             for h in (_payload.get("hits") or []):
                 if str(h.get("sku") or "").upper() != sku:
@@ -745,8 +747,12 @@ def _noon_rating_lookup(sku: str) -> Tuple[float, int]:
                 break
     except Exception:
         res = (0.0, 0)
-    _NOON_RATING_CACHE[sku] = res
+    if res[0] > 0 or _definitive:
+        _NOON_RATING_CACHE[sku] = res   # V52.34: نتائج مؤكدة بس (تقييم موجود، أو 200 برد فاضي) — أي فشل شبكة يتعاد في المسحة الجاية
     return res
+
+
+_NOON_TRIED: Set[str] = set()   # V52.34: عشان كل مسحة تاخد كروت جديدة بدل ما تلف على نفس أول 40
 
 
 def _enrich_noon_ratings(limit: int = NOON_RATING_MAX_PER_SCAN, budget_s: float = 75.0) -> None:
@@ -769,6 +775,10 @@ def _enrich_noon_ratings(limit: int = NOON_RATING_MAX_PER_SCAN, budget_s: float 
             if not sku:
                 NOON_RATING_DIAG["no_sku"] += 1
                 continue
+            if sku in _NOON_TRIED:
+                NOON_RATING_DIAG["rotated"] += 1
+                continue
+            _NOON_TRIED.add(sku)
             val, cnt = _noon_rating_lookup(sku)
             done += 1
             NOON_RATING_DIAG["attempted"] += 1
