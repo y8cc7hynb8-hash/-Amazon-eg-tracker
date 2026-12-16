@@ -714,9 +714,7 @@ def _noon_rating_lookup(sku: str) -> Tuple[float, int]:
         return _NOON_RATING_CACHE[sku]
     res: Tuple[float, int] = (0.0, 0)
     _url = "https://www.noon.com/_svc/catalog/api/v3/u/search"
-    _hdr = {"Accept": "application/json, text/plain, */*", "Accept-Language": AR_LANG,
-            "Referer": "https://www.noon.com/egypt-ar/", "Origin": "https://www.noon.com",
-            "x-requested-with": "XMLHttpRequest",
+    _hdr = {"Accept": "application/json", "Accept-Language": AR_LANG,
             "User-Agent": random.choice(UA_LIST) if UA_LIST else "Mozilla/5.0"}
     _payload = None
     for _attempt in range(2):
