@@ -4072,31 +4072,14 @@ SINGLE_KEYWORD_POOLS: Dict[str, List[str]] = {   # V52.5: 3 كلمات إضاف�
 }
 
 
-def _next_page_bounded(cursors: Dict[str, int], cursor_key: str, max_page: int = 7, stride: int = 1) -> Tuple[int, int]:
+def _next_page_bounded(cursors: Dict[str, int], cursor_key: str, max_page: int = 7) -> Tuple[int, int]:
     cur_p = safe_int(cursors.get(cursor_key), default=1)
     if cur_p < 1 or cur_p > max_page:
         cur_p = 1
     p1 = cur_p
-    p2 = ((cur_p - 1 + stride) % max_page) + 1
-    cursors[cursor_key] = ((p2 - 1 + stride) % max_page) + 1
+    p2 = (cur_p % max_page) + 1
+    cursors[cursor_key] = (p2 % max_page) + 1
     return p1, p2
-
-
-def _page_stride(rules: dict, cursor_key: str) -> int:
-    """V52.38: لو آخر زيارة للعائلة دي رجّعت سلع معروفة بنسبة عالية، نخطّي صفحات أكتر
-    عشان نغطي سلع جديدة بنفس عدد الطلبات. لو العائلة بتجيب جديد، نرجع خطوة واحدة (الوضع القديم)."""
-    try:
-        _pn = rules.get("page_novelty") or {}
-        nov = _pn.get(cursor_key) or _pn.get(str(cursor_key).replace("_pg", "")) or _pn.get(str(cursor_key) + "_pg")
-        if isinstance(nov, dict):
-            v = float(nov.get("nov", 1.0))
-            if v < 0.15:
-                return 3
-            if v < 0.35:
-                return 2
-    except Exception:
-        pass
-    return 1
 
 
 def _select_evolving_keywords(pool: List[str], kw_scores: Dict[str, int], count: int, run_counter: int) -> List[str]:
@@ -4195,8 +4178,8 @@ def build_dynamic_stores(rules: dict) -> List[dict]:
     if _amz_low:
         log(f"🧊 ميزانية أمازون مخفّضة هذه المسحة (ضغط الحجب {_prev_pressure:.1f} حجب لكل صفحة ناجحة) — طلبات أقل، ومعيار التحقق كما هو")
 
-    _lp1, _lp2 = _next_page_bounded(cursors, "amz_lightning_pg", max_page=8, stride=_page_stride(rules, "amz_lightning_pg"))
-    _tp1, _tp2 = _next_page_bounded(cursors, "amz_today_pg", max_page=6, stride=_page_stride(rules, "amz_today_pg"))
+    _lp1, _lp2 = _next_page_bounded(cursors, "amz_lightning_pg", max_page=8)
+    _tp1, _tp2 = _next_page_bounded(cursors, "amz_today_pg", max_page=6)
     amazon_urls: List[Tuple[str, str, str]] = [
         (f"https://www.amazon.eg/s?rh=p_n_deal_type%3A26901099031&page={_lp1}&language=ar_AE", "GEN", "amz_lightning"),
         (f"https://www.amazon.eg/s?rh=p_n_deal_type%3A26901098031&s={amz_sort}&page={_tp1}&language=ar_AE", "GEN", "amz_today_deals"),
@@ -4219,7 +4202,7 @@ def build_dynamic_stores(rules: dict) -> List[dict]:
         ("amz_tools_wf", "https://www.amazon.eg/s?i=hi&rh=p_n_deal_type%3A26901098031", "TOOLS")
     ]
     for c_key, base_u, cat_code in amz_cat_bases:
-        p1, p2 = _next_page_bounded(cursors, c_key, max_page=12, stride=_page_stride(rules, c_key))   # V51.6: كان 7
+        p1, p2 = _next_page_bounded(cursors, c_key, max_page=12)   # V51.6: كان 7
         amazon_urls.append((f"{base_u}&s={amz_sort}&page={p1}&language=ar_AE", cat_code, c_key))
         if not _amz_low:   # V52.6: الصفحة الثانية تُترك في وضع الضغط العالي
             amazon_urls.append((f"{base_u}&s=featured&page={p2}&language=ar_AE", cat_code, c_key))
@@ -4842,32 +4825,6 @@ def main() -> None:
             log(f"⚠ خطأ اكتشاف أرخص فين: {e}")
 
         log(f"📦 إجمالي السلع المستخرجة: {len(all_raw_items):,} سلعة.")
-        # V52.38: قياس تجديد كل عائلة صفحات — نسبة السلع اللي ما شفناهاش في آخر 12 ساعة.
-        try:
-            _nov = rules.get("page_novelty")
-            if not isinstance(_nov, dict):
-                _nov = {}
-                rules["page_novelty"] = _nov
-            _agg: Dict[str, List[int]] = {}
-            for _it in all_raw_items:
-                _k = str(_it.get("kw") or "")
-                if not _k:
-                    continue
-                _cl = str(_it.get("link") or "").split("?")[0].rstrip("/").lower()
-                _h = history.get(_cl) if isinstance(history.get(_cl), dict) else None
-                _known = 0
-                if _h:
-                    _pts = _h.get("pts") or []
-                    if _pts and now - safe_int(_pts[-1][0]) <= 12 * 3600:
-                        _known = 1
-                _a = _agg.setdefault(_k, [0, 0])
-                _a[0] += 1
-                _a[1] += _known
-            for _k, (_t, _kn) in _agg.items():
-                if _t >= 5:
-                    _nov[_k] = {"nov": round(1 - _kn / _t, 3), "n": _t, "ts": now}
-        except Exception as _ne:
-            log(f"⚠ قياس تجديد الصفحات: {type(_ne).__name__}")
         # V52.18: قياس فقط — كم سلعة تُستخرج من كل مصدر/كلمة بحث، لنعرف هل مصدر التابلت الجديد يصل أصلاً
         KW_RAW.update(str(_it.get("kw") or "") for _it in all_raw_items)
 
