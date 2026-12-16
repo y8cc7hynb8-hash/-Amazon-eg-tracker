@@ -1786,7 +1786,8 @@ AMZ_BLOCK_MODE_AFTER = 12  # V52.2: after 12 consecutive rejections enter econom
 # (صفحة واحدة لكل قسم، صفحتان للعروض بدل 4، وكلمتان لكل قسم بدل 3) بلا أي تغيير في معيار التحقق،
 # وتعود وحدها عندما يهبط الضغط تحت الحد المنخفض (hysteresis) حتى لا تتذبذب كل مسحة.
 AMZ_BUDGET_HIGH_PRESSURE = float(os.environ.get("AMZ_BUDGET_HIGH_PRESSURE", 3.5))   # قياس حقيقي ليلي: 111 حجب على 28 صفحة نجحت = 3.96
-AMZ_BUDGET_LOW_PRESSURE = float(os.environ.get("AMZ_BUDGET_LOW_PRESSURE", 2.5))    # الميزانية الكاملة ترجع تحت 2.5 حجب لكل صفحة ناجحة
+AMZ_BUDGET_LOW_PRESSURE = float(os.environ.get("AMZ_BUDGET_LOW_PRESSURE", 2.5))
+AMZ_BUDGET_CRITICAL_PRESSURE = float(os.environ.get("AMZ_BUDGET_CRITICAL_PRESSURE", 10.0))   # V52.40: ضغط شديد = طلبات قليلة جدًا    # الميزانية الكاملة ترجع تحت 2.5 حجب لكل صفحة ناجحة
 
 
 def _bo_hit(store_id: str) -> None:
@@ -4169,12 +4170,17 @@ def build_dynamic_stores(rules: dict) -> List[dict]:
     # V52.6: قرار الميزانية من ضغط الحجب المقاس في المسحة السابقة (محفوظ في rules)
     _prev_pressure = float(rules.get("amz_block_pressure") or 0.0)
     _amz_tier = str(rules.get("amz_budget_tier") or "normal")
-    if _prev_pressure >= AMZ_BUDGET_HIGH_PRESSURE:
+    if _prev_pressure >= AMZ_BUDGET_CRITICAL_PRESSURE:
+        _amz_tier = "minimal"
+    elif _prev_pressure >= AMZ_BUDGET_HIGH_PRESSURE:
         _amz_tier = "low"
     elif _prev_pressure <= AMZ_BUDGET_LOW_PRESSURE:
         _amz_tier = "normal"
     rules["amz_budget_tier"] = _amz_tier
-    _amz_low = (_amz_tier == "low")
+    _amz_low = (_amz_tier in ("low", "minimal"))
+    _amz_min = (_amz_tier == "minimal")
+    if _amz_min:
+        log(f"🧊 أمازون في وضع الحد الأدنى هذه المسحة (ضغط حجب {_prev_pressure:.1f}) — طلبات قليلة جدًا لحد ما يهدى، ومعيار التحقق كما هو")
     if _amz_low:
         log(f"🧊 ميزانية أمازون مخفّضة هذه المسحة (ضغط الحجب {_prev_pressure:.1f} حجب لكل صفحة ناجحة) — طلبات أقل، ومعيار التحقق كما هو")
 
@@ -4201,14 +4207,19 @@ def build_dynamic_stores(rules: dict) -> List[dict]:
         ("amz_watch_wf", "https://www.amazon.eg/s?i=fashion&bbn=21833215031&rh=p_n_pct-off-with-tax%3A15-", "WATCH"),
         ("amz_tools_wf", "https://www.amazon.eg/s?i=hi&rh=p_n_deal_type%3A26901098031", "TOOLS")
     ]
-    for c_key, base_u, cat_code in amz_cat_bases:
+    for _ci, (c_key, base_u, cat_code) in enumerate(amz_cat_bases):
+        if _amz_min and _ci >= 3:
+            continue
         p1, p2 = _next_page_bounded(cursors, c_key, max_page=12)   # V51.6: كان 7
         amazon_urls.append((f"{base_u}&s={amz_sort}&page={p1}&language=ar_AE", cat_code, c_key))
         if not _amz_low:   # V52.6: الصفحة الثانية تُترك في وضع الضغط العالي
             amazon_urls.append((f"{base_u}&s=featured&page={p2}&language=ar_AE", cat_code, c_key))
 
-    for cat_code, kw_pool in SINGLE_KEYWORD_POOLS.items():
-        chosen_kws = _select_evolving_keywords(kw_pool, kw_scores, count=(2 if _amz_low else 3), run_counter=run_counter)
+    _kw_items = list(SINGLE_KEYWORD_POOLS.items())
+    if _amz_min:
+        _kw_items = _kw_items[:2]
+    for cat_code, kw_pool in _kw_items:
+        chosen_kws = _select_evolving_keywords(kw_pool, kw_scores, count=(1 if _amz_min else (2 if _amz_low else 3)), run_counter=run_counter)
         for kw in chosen_kws:
             enc_kw = urllib.parse.quote_plus(kw)
             _kpg = (safe_int(cursors.get("kwp_" + kw), default=0) % 3) + 1   # V51.9: كل مرة يُستخدم فيها المصطلح يفتح صفحة مختلفة (1..3)
@@ -4222,7 +4233,8 @@ def build_dynamic_stores(rules: dict) -> List[dict]:
     # V52.19: مصدر التابلت صار يستخدم ترتيب الصلة الثابت بدل الترتيب المتغيّر: بنفس الطلب الواحد، ترتيب الصلة
     # أظهر تابلت حقيقية في كل مرة قاسيناه (A16 128GB)، بينما الترتيب المتغيّر أعاد صفحة جرابات (4 مطابقات بمتوسط 1,232).
     # الفحص اليومي للتابلت يحتاج رؤية نفس الإعلان كل مسحة لتتراكم له 3 أيام رصد، فالترتيب الثابت يخدم ذلك.
-    amazon_urls.append((f"https://www.amazon.eg/s?k=ipad+128gb&rh=p_n_pct-off-with-tax%3A10-&s=exact-aware-popularity-rank&page={_ipad_pg}&language=ar_AE", "MOB", "amz_ipad"))
+    if not _amz_min:
+        amazon_urls.append((f"https://www.amazon.eg/s?k=ipad+128gb&rh=p_n_pct-off-with-tax%3A10-&s=exact-aware-popularity-rank&page={_ipad_pg}&language=ar_AE", "MOB", "amz_ipad"))
 
     try:
         _leads = _tg_leads(rules)
