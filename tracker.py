@@ -723,9 +723,9 @@ def _noon_rating_lookup(sku: str) -> Tuple[float, int]:
             if _attempt == 1 and HAS_CFFI:   # نفس مسار الفحص اللي بيشتغل مع نون في المسحة العادية
                 r = cffi_requests.get(_url, params={"q": sku.lower(), "limit": 5},
                                       headers={"Accept": "application/json", "Accept-Language": AR_LANG},
-                                      impersonate="chrome120", timeout=6)
+                                      impersonate="chrome120", timeout=10)
             else:
-                r = requests.get(_url, params={"q": sku.lower(), "limit": 5}, headers=_hdr, timeout=6)
+                r = requests.get(_url, params={"q": sku.lower(), "limit": 5}, headers=_hdr, timeout=10)
             NOON_RATING_DIAG["st_" + str(r.status_code)] += 1
             if r.status_code == 200:
                 _payload = r.json()
@@ -755,9 +755,30 @@ def _noon_rating_lookup(sku: str) -> Tuple[float, int]:
 _NOON_TRIED: Set[str] = set()   # V52.34: عشان كل مسحة تاخد كروت جديدة بدل ما تلف على نفس أول 40
 
 
-def _enrich_noon_ratings(limit: int = NOON_RATING_MAX_PER_SCAN, budget_s: float = 75.0) -> None:
-    """يحط تقييم نون على كروت الموقع اللي هتتعرض، بحد أقصى لكل مسحة وبميزانية وقت صارمة.
-    أي فشل أو انتهاء وقت = الكارت يفضل من غير تقييم، والمسحة تكمل عادي."""
+def _enrich_noon_ratings(rules: Optional[dict] = None, limit: int = NOON_RATING_MAX_PER_SCAN, budget_s: float = 90.0) -> None:
+    """يحط تقييم نون على كروت الموقع اللي هتتعرض.
+    V52.35: التقييم بيتخزن في rules["noon_ratings"] بالـSKU، فالكارت بيفضل متقيّم في المسحات الجاية
+    من غير ما نطلب من نون تاني. الطلبات الجديدة بميزانية وقت، وأي فشل = الكارت يفضل من غير تقييم."""
+    _store = (rules or {}).get("noon_ratings")
+    if not isinstance(_store, dict):
+        _store = {}
+        if rules is not None:
+            rules["noon_ratings"] = _store
+    # 1) تطبيق اللي محفوظ (بلا شبكة)
+    for clean, e in list(SITE_POSSIBLE.items()):
+        try:
+            if not isinstance(e, dict) or safe_float(e.get("rating")) > 0:
+                continue
+            if "نون" not in str(e.get("store") or ""):
+                continue
+            _sku0 = _noon_sku_from_link(str(e.get("link") or clean))
+            _hit0 = _store.get(_sku0) if _sku0 else None
+            if isinstance(_hit0, list) and len(_hit0) >= 2 and safe_float(_hit0[0]) > 0:
+                e["rating"] = safe_float(_hit0[0])
+                e["reviews"] = safe_int(_hit0[1])
+                NOON_RATING_DIAG["from_store"] += 1
+        except Exception:
+            continue
     done = 0
     _t0 = time.time()
     for clean, e in list(SITE_POSSIBLE.items()):
@@ -785,6 +806,7 @@ def _enrich_noon_ratings(limit: int = NOON_RATING_MAX_PER_SCAN, budget_s: float 
             if val > 0:
                 e["rating"] = val
                 e["reviews"] = cnt
+                _store[sku] = [val, cnt, int(time.time())]
                 NOON_RATING_DIAG["ok"] += 1
             else:
                 NOON_RATING_DIAG["fail"] += 1
@@ -798,7 +820,10 @@ def commit_state(state: dict, history: dict, rules: dict, market_index: dict) ->
     if SAT:
         return _commit_satellite(state, SAT_BASE_KEYS)
     try:   # V52.33: تقييمات نون قبل التصدير (حد أقصى لكل مسحة)
-        _enrich_noon_ratings()
+        _nr_before = len((rules.get("noon_ratings") or {}))
+        _enrich_noon_ratings(rules)
+        if len((rules.get("noon_ratings") or {})) != _nr_before:
+            save_rules(rules)   # V52.35: نخزّن التقييمات الجديدة عشان الكارت يفضل متقيّم في المسحات الجاية
     except Exception as _nr:
         log(f"⚠ تقييمات نون: {type(_nr).__name__}")
     try:   # V49.0: موقع العروض — أي خطأ هنا لا يمس البوت
