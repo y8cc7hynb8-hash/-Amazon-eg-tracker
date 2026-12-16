@@ -696,7 +696,7 @@ def _commit_satellite(state: dict, base_keys: Set[str]) -> bool:
 
 # V52.33 (طلب المستخدم 15 ديسمبر): تقييمات نون — قوائم نون مالهاش تقييم في HTML،
 # فبنجيبه من نفس API اللي صفحة نون بتستخدمه (بحث بالـ SKU) ونحطه على كروت الموقع.
-NOON_RATING_MAX_PER_SCAN = 40
+NOON_RATING_MAX_PER_SCAN = 8   # V52.36: نون بقت بترفض الطلبات الكتير من نفس العنوان — جرعة صغيرة كل مسحة
 NOON_RATING_DIAG: Counter = Counter()
 _NOON_RATING_CACHE: Dict[str, Tuple[float, int]] = {}
 
@@ -800,6 +800,7 @@ def _enrich_noon_ratings(rules: Optional[dict] = None, limit: int = NOON_RATING_
                 NOON_RATING_DIAG["rotated"] += 1
                 continue
             _NOON_TRIED.add(sku)
+            time.sleep(0.8)   # V52.36: فاصل بسيط بين الطلبات
             val, cnt = _noon_rating_lookup(sku)
             done += 1
             NOON_RATING_DIAG["attempted"] += 1
