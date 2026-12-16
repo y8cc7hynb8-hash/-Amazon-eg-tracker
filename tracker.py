@@ -4362,6 +4362,11 @@ def _fetch_and_extract_task(
     sid, sname, stype = st["id"], st["name"], st["type"]
     is_amz = (stype == "amazon")
 
+    # V52.39: لو المتجر حجب 5 صفحات ورا بعض في نفس المسحة، منكملش نضرب عليه — الطلبات الفاشلة
+    # بتكلّف وقت حقيقي (فاصل 4 ثواني لأمازون) وما بترجّعش حاجة.
+    if FETCH_FAIL[sid]["consec_block"] >= 5:
+        FETCH_FAIL[sid]["skipped_after_blocks"] += 1
+        return (sid, False, [])
     FETCH_FAIL[sid]["pages_tried"] += 1   # V52.6: صفحات القوائم المطلوبة (لقياس ضغط الحجب)
     html_txt, via_proxy = smart_fetch(url, sid, is_amazon=is_amz)
     if not html_txt and sid not in ("jumia", "amazon", "noon"):
@@ -4369,7 +4374,9 @@ def _fetch_and_extract_task(
         time.sleep(random.uniform(5, 10))
         html_txt, via_proxy = smart_fetch(url, sid, is_amazon=is_amz)
     if not html_txt:
+        FETCH_FAIL[sid]["consec_block"] += 1
         return (sid, False, [])
+    FETCH_FAIL[sid]["consec_block"] = 0
     FETCH_FAIL[sid]["pages_ok"] += 1
 
     if is_amz:
