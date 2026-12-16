@@ -779,6 +779,13 @@ def _enrich_noon_ratings(rules: Optional[dict] = None, limit: int = NOON_RATING_
                 NOON_RATING_DIAG["from_store"] += 1
         except Exception:
             continue
+    # V52.37: قاطع — لو نون رفضت طلباتنا في مسحتين ورا بعض، نوقف المحاولات 6 ساعات بدل ما نضيّع 80 ثانية كل مسحة.
+    _br = (rules or {}).get("noon_rating_breaker") if rules is not None else None
+    if isinstance(_br, dict) and safe_int(_br.get("until")) > time.time():
+        NOON_RATING_DIAG["breaker_open"] += 1
+        if NOON_RATING_DIAG:
+            log(f"⭐ تقييمات نون: {dict(NOON_RATING_DIAG)}")
+        return
     done = 0
     _t0 = time.time()
     for clean, e in list(SITE_POSSIBLE.items()):
@@ -813,6 +820,20 @@ def _enrich_noon_ratings(rules: Optional[dict] = None, limit: int = NOON_RATING_
                 NOON_RATING_DIAG["fail"] += 1
         except Exception:
             NOON_RATING_DIAG["err"] += 1
+    if rules is not None:
+        try:
+            _ok = safe_int(NOON_RATING_DIAG.get("ok")) + safe_int(NOON_RATING_DIAG.get("from_store"))
+            if NOON_RATING_DIAG.get("attempted", 0) > 0 and safe_int(NOON_RATING_DIAG.get("ok")) == 0:
+                _f = safe_int((_br or {}).get("fails")) + 1
+                if _f >= 2:
+                    rules["noon_rating_breaker"] = {"until": int(time.time()) + 6 * 3600, "fails": _f}
+                    log("⭐ تقييمات نون: قاطع 6 ساعات — نون رفضت طلباتنا مرتين ورا بعض")
+                else:
+                    rules["noon_rating_breaker"] = {"until": 0, "fails": _f}
+            elif safe_int(NOON_RATING_DIAG.get("ok")) > 0:
+                rules.pop("noon_rating_breaker", None)
+        except Exception:
+            pass
     if NOON_RATING_DIAG:
         log(f"⭐ تقييمات نون: {dict(NOON_RATING_DIAG)}")
 
