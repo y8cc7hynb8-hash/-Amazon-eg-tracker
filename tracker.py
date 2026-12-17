@@ -3836,6 +3836,10 @@ MODEL_MEDIAN_MIN_STORES = 2
 MODEL_MEDIAN_MIN_DROP_PCT = 10
 MODEL_MEDIAN_DIAG: Counter = Counter()
 
+# V52.50 (طلب main 17 ديسمبر، البند 3): قياس نجاح أمازون لكل نوع صفحة — عشان نصرف الميزانية
+# على الأنواع اللي بترد ونبطل اللي بترفض. قياس فقط، مفيش تغيير سلوك هنا.
+AMZ_PAGE_DIAG: Counter = Counter()
+
 
 def build_model_price_index(history: dict, now: int) -> dict:
     """فهرس مفتاح الموديل → [(متجر, آخر سعر, وقت, لينك)] من قراءات سابقة فقط.
@@ -4734,6 +4738,9 @@ def _fetch_and_extract_task(
         FETCH_FAIL[sid]["skipped_after_blocks"] += 1
         return (sid, False, [])
     FETCH_FAIL[sid]["pages_tried"] += 1   # V52.6: صفحات القوائم المطلوبة (لقياس ضغط الحجب)
+    _amz_tag = str(kw_tag or "")
+    if is_amz and _amz_tag:
+        AMZ_PAGE_DIAG["tried|" + _amz_tag] += 1
     html_txt, via_proxy = smart_fetch(url, sid, is_amazon=is_amz)
     if not html_txt and sid not in ("jumia", "amazon", "noon"):
         # حجب متقطع (403/مهلة): محاولة ثانية بعد انتظار عشوائي
@@ -4744,6 +4751,8 @@ def _fetch_and_extract_task(
         return (sid, False, [])
     FETCH_FAIL[sid]["consec_block"] = 0
     FETCH_FAIL[sid]["pages_ok"] += 1
+    if is_amz and _amz_tag:
+        AMZ_PAGE_DIAG["ok|" + _amz_tag] += 1
 
     if is_amz:
         ext = extract_amazon_items(html_txt, custom_blocked, custom_bigrams, hint_cat=hint_cat, kw_tag=kw_tag)
@@ -4772,6 +4781,8 @@ def _fetch_and_extract_task(
         item["brand"] = ident["brand"]
         item["category"] = ident["category"]
 
+    if is_amz and _amz_tag:
+        AMZ_PAGE_DIAG["items|" + _amz_tag] += len(ext)
     return (sid, True, ext)
 
 
@@ -5951,7 +5962,7 @@ def main() -> None:
                                   "rejects": dict(d_["reject_reasons"]),
                                   "fetch_fail": dict(FETCH_FAIL.get(sid_, {})),
                                   "backoff_s": round(BOT_BACKOFF.get(sid_, 0), 1)} for sid_, d_ in store_diag.items()},
-                "ark_discovery": dict(ARK_DISC_DIAG), "tg_leads": dict(TG_LEAD_DIAG), "ark_oracle": dict(ARK_ORACLE_DIAG), "watch": dict(WATCH_DIAG), "exp": {"mode": str(rules.get("exp_mode") or ""), "paced": bool(rules.get("exp_paced_applied")), "depth": bool(rules.get("exp_depth_applied")), "req_paced": bool(rules.get("exp_paced_req")), "req_depth": bool(rules.get("exp_depth_req")), "audit": dict(EXP_AUDIT)}, "comp_lookup": dict(COMP_LOOKUP_DIAG), "friendsite": dict(FRIENDSITE_DIAG), "model_median": dict(MODEL_MEDIAN_DIAG), "noon_rating": dict(NOON_RATING_DIAG), "browser": dict(BROWSER_DIAG), "browser_used": _BROWSER.get("which", ""),
+                "ark_discovery": dict(ARK_DISC_DIAG), "tg_leads": dict(TG_LEAD_DIAG), "ark_oracle": dict(ARK_ORACLE_DIAG), "watch": dict(WATCH_DIAG), "exp": {"mode": str(rules.get("exp_mode") or ""), "paced": bool(rules.get("exp_paced_applied")), "depth": bool(rules.get("exp_depth_applied")), "req_paced": bool(rules.get("exp_paced_req")), "req_depth": bool(rules.get("exp_depth_req")), "audit": dict(EXP_AUDIT)}, "comp_lookup": dict(COMP_LOOKUP_DIAG), "friendsite": dict(FRIENDSITE_DIAG), "model_median": dict(MODEL_MEDIAN_DIAG), "amz_pages": dict(AMZ_PAGE_DIAG), "noon_rating": dict(NOON_RATING_DIAG), "browser": dict(BROWSER_DIAG), "browser_used": _BROWSER.get("which", ""),
                 "lowqta": dict(LQ_DIAG),
                 "by_cat": dict(CAT_DIAG),
                 "kw_raw": dict(KW_RAW),
