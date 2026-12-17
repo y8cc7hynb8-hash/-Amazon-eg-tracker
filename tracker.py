@@ -4349,9 +4349,10 @@ def build_dynamic_stores(rules: dict) -> List[dict]:
         ("noon_fash", "https://www.noon.com/egypt-ar/fashion/", "FASH"),
         ("noon_tools", "https://www.noon.com/egypt-ar/tools-and-home-improvement/", "TOOLS")
     ]
-    _depth = bool(rules.get("depth_boost_next"))
+    # V52.43b: الوضع محسوب من عدّاد المسحات مباشرة (بلا حالة محفوظة) عشان التبديل مضمون
+    _rc = safe_int(rules.get("run_counter"))
+    _depth = (_rc % 2 == 0)
     rules["depth_boost"] = _depth
-    rules["depth_boost_next"] = not _depth
     for c_key, base_u, cat_code in noon_cat_bases:
         p1, p2 = _next_page_bounded(cursors, c_key, max_page=7)
         noon_urls.append((f"{base_u}?{noon_sort}&limit=50&page={p1}", cat_code, c_key))
@@ -4906,9 +4907,8 @@ def main() -> None:
         # V52.43: تجربتان متوازيتان بالتبديل بين المسحات (A/B):
         # (1) تقطير أمازون: تسليم طلب كل AMZ_PACE_SECONDS بدل دفعة واحدة.
         # (2) عمق المتاجر الأخرى: صفحات إضافية لنون/كارفور/غيرها.
-        _paced = bool(rules.get("amz_paced_next"))
+        _paced = (safe_int(rules.get("run_counter")) % 2 == 1)
         rules["amz_paced"] = _paced
-        rules["amz_paced_next"] = not _paced
         # (تبديل العمق بيحصل وقت بناء الروابط، فالمسحة دي بتستخدم اللي اتسجل هناك)
         rules["amz_paced_run"] = _paced
 
