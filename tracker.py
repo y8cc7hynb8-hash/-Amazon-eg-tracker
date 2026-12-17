@@ -5148,23 +5148,6 @@ def main() -> None:
         ARK_DISC_DIAG["pause_loaded_remaining_min" if ARK_PAUSE["until"] > t0 else "probe_due"] += int(max(0, ARK_PAUSE["until"] - t0) // 60) or 1
 
     git_ok = False
-    # V52.53: وزن الساعات — النهار بنبعت أنواع الصفحات ذات العائد بس، وبالليل القائمة كاملة
-    _hour_cairo = (time.gmtime().tm_hour + 2) % 24   # القاهرة = UTC+2 (مفيش توقيت صيفي في ديسمبر)
-    _day_mode = AMZ_DAY_HOURS[0] <= _hour_cairo < AMZ_DAY_HOURS[1]
-    _amz_before = len(amazon_urls)
-    if _day_mode:
-        # النهار: صفحات الأقسام ذات العائد + صفحة عروض واحدة. بدون صفحات ثانية ولا كلمات مفتاحية ولا آيباد.
-        _cat_kept = [u for u in amazon_urls if u[2] in AMZ_DAY_KEEP_CATS]
-        _deal_kept = [u for u in amazon_urls if u[2] == "amz_lightning"][:1]
-        amazon_urls = _cat_kept + _deal_kept
-    rules["amz_hour_mode"] = "day" if _day_mode else "night"
-    AMZ_HOUR_DIAG["day" if _day_mode else "night"] += 1
-    AMZ_HOUR_DIAG["urls_before"] += _amz_before
-    AMZ_HOUR_DIAG["urls_after"] += len(amazon_urls)
-    if _day_mode and len(amazon_urls) >= _amz_before:
-        EXP_AUDIT["ERROR_day_mode_not_applied"] += 1   # V52.44: الوضع لازم يظهر لو ما اتطبقش
-        log("🚨 وضع النهار مطلوب وما قللش طلبات أمازون — لازم يظهر في stats")
-    log(f"🕒 وزن الساعات: {rules['amz_hour_mode']} (الساعة {_hour_cairo:02d}) — طلبات أمازون {_amz_before} → {len(amazon_urls)}")
     stores: List[dict] = []
     store_diag: Dict[str, dict] = {}
     total_sent = 0
