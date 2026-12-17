@@ -1787,7 +1787,8 @@ AMZ_BLOCK_MODE_AFTER = 12  # V52.2: after 12 consecutive rejections enter econom
 # وتعود وحدها عندما يهبط الضغط تحت الحد المنخفض (hysteresis) حتى لا تتذبذب كل مسحة.
 AMZ_BUDGET_HIGH_PRESSURE = float(os.environ.get("AMZ_BUDGET_HIGH_PRESSURE", 3.5))   # قياس حقيقي ليلي: 111 حجب على 28 صفحة نجحت = 3.96
 AMZ_BUDGET_LOW_PRESSURE = float(os.environ.get("AMZ_BUDGET_LOW_PRESSURE", 2.5))
-AMZ_BUDGET_CRITICAL_PRESSURE = float(os.environ.get("AMZ_BUDGET_CRITICAL_PRESSURE", 10.0))   # V52.40: ضغط شديد = طلبات قليلة جدًا    # الميزانية الكاملة ترجع تحت 2.5 حجب لكل صفحة ناجحة
+AMZ_BUDGET_CRITICAL_PRESSURE = float(os.environ.get("AMZ_BUDGET_CRITICAL_PRESSURE", 10.0))
+AMZ_PACE_SECONDS = float(os.environ.get("AMZ_PACE_SECONDS", 45))   # V52.43: تجربة التقطير — فاصل بين تسليم طلبات أمازون
 
 
 def _bo_hit(store_id: str) -> None:
@@ -4348,10 +4349,19 @@ def build_dynamic_stores(rules: dict) -> List[dict]:
         ("noon_fash", "https://www.noon.com/egypt-ar/fashion/", "FASH"),
         ("noon_tools", "https://www.noon.com/egypt-ar/tools-and-home-improvement/", "TOOLS")
     ]
+    _depth = bool(rules.get("depth_boost_next"))
+    rules["depth_boost"] = _depth
+    rules["depth_boost_next"] = not _depth
     for c_key, base_u, cat_code in noon_cat_bases:
         p1, p2 = _next_page_bounded(cursors, c_key, max_page=7)
         noon_urls.append((f"{base_u}?{noon_sort}&limit=50&page={p1}", cat_code, c_key))
         noon_urls.append((f"{base_u}?sort[by]=popularity&sort[dir]=desc&limit=50&page={p2}", cat_code, c_key))
+        if _depth:   # V52.43: تجربة العمق — صفحة إضافية لكل قسم في نون
+            p3 = (p2 % 7) + 1
+            noon_urls.append((f"{base_u}?sort[by]=popularity&sort[dir]=desc&limit=50&page={p3}", cat_code, c_key))
+    if _depth:
+        noon_urls += [("https://www.noon.com/egypt-ar/deals/?limit=50&page=3", "GEN", "noon_deals"),
+                      ("https://www.noon.com/egypt-ar/deals/?limit=50&page=4", "GEN", "noon_deals")]
 
     p_jm1, p_jm2 = _next_page_bounded(cursors, "store_jumia", max_page=5)
     jumia_urls: List[Tuple[str, str, str]] = [
@@ -4893,8 +4903,26 @@ def main() -> None:
 
         log(f"⚡ جاري مسح {len(tasks)} صفحة عبر {MAX_WORKERS} مسارات...")
 
+        # V52.43: تجربتان متوازيتان بالتبديل بين المسحات (A/B):
+        # (1) تقطير أمازون: تسليم طلب كل AMZ_PACE_SECONDS بدل دفعة واحدة.
+        # (2) عمق المتاجر الأخرى: صفحات إضافية لنون/كارفور/غيرها.
+        _paced = bool(rules.get("amz_paced_next"))
+        rules["amz_paced"] = _paced
+        rules["amz_paced_next"] = not _paced
+        # (تبديل العمق بيحصل وقت بناء الروابط، فالمسحة دي بتستخدم اللي اتسجل هناك)
+        rules["amz_paced_run"] = _paced
+
         with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
-            futures = [executor.submit(_fetch_and_extract_task, t, custom_blocked, custom_bigrams) for t in tasks]
+            if _paced:
+                _amz_t = [t for t in tasks if t[0]["type"] == "amazon"]
+                _oth_t = [t for t in tasks if t[0]["type"] != "amazon"]
+                futures = [executor.submit(_fetch_and_extract_task, t, custom_blocked, custom_bigrams) for t in _oth_t]
+                for _t in _amz_t:
+                    futures.append(executor.submit(_fetch_and_extract_task, _t, custom_blocked, custom_bigrams))
+                    time.sleep(AMZ_PACE_SECONDS)
+                log(f"💧 وضع التقطير: {len(_amz_t)} طلب أمازون موزّعين كل {AMZ_PACE_SECONDS:.0f} ثانية")
+            else:
+                futures = [executor.submit(_fetch_and_extract_task, t, custom_blocked, custom_bigrams) for t in tasks]
             for fut in concurrent.futures.as_completed(futures):
                 try:
                     sid, ok, ext_items = fut.result()
@@ -5584,7 +5612,7 @@ def main() -> None:
                                   "rejects": dict(d_["reject_reasons"]),
                                   "fetch_fail": dict(FETCH_FAIL.get(sid_, {})),
                                   "backoff_s": round(BOT_BACKOFF.get(sid_, 0), 1)} for sid_, d_ in store_diag.items()},
-                "ark_discovery": dict(ARK_DISC_DIAG), "tg_leads": dict(TG_LEAD_DIAG), "ark_oracle": dict(ARK_ORACLE_DIAG), "watch": dict(WATCH_DIAG), "comp_lookup": dict(COMP_LOOKUP_DIAG), "noon_rating": dict(NOON_RATING_DIAG), "browser": dict(BROWSER_DIAG), "browser_used": _BROWSER.get("which", ""),
+                "ark_discovery": dict(ARK_DISC_DIAG), "tg_leads": dict(TG_LEAD_DIAG), "ark_oracle": dict(ARK_ORACLE_DIAG), "watch": dict(WATCH_DIAG), "exp": {"paced": bool(rules.get("amz_paced_run")), "depth": bool(rules.get("depth_boost"))}, "comp_lookup": dict(COMP_LOOKUP_DIAG), "noon_rating": dict(NOON_RATING_DIAG), "browser": dict(BROWSER_DIAG), "browser_used": _BROWSER.get("which", ""),
                 "lowqta": dict(LQ_DIAG),
                 "by_cat": dict(CAT_DIAG),
                 "kw_raw": dict(KW_RAW),
