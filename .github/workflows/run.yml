@@ -45,7 +45,10 @@ jobs:
       # اتضاف بعد عطل 17 ديسمبر: تعديل اتكتب في الدالة الغلط فقرأ متغير قبل تعريفه، وpy_compile ما بيكشفهوش.
       - name: Sanity check before scanning
         run: |
+          set -e
           python -m py_compile tracker.py
+          # اختبار سلبي أولاً: لو الفحص نفسه أعمى، الـjob يفشل هنا ومش بنبدأ مسح
+          python tools/smoke_storelist.py --self-test
           python tools/smoke_storelist.py
 
       # V52.13: 8 فحوصات في الحلقة بدل 10 — الفحص الواحد صار 36-45 دقيقة بعد نمو عدد السلع (2000-2600)،
