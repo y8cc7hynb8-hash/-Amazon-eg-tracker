@@ -1,0 +1,43 @@
+name: Plain-request probe (no impersonation, no proxy)
+
+# V52.51 (بموافقة main 17 ديسمبر): فحص تشخيصي فقط — بيقيس إيه اللي الرانر بيوصله بطلب عادي
+# بهوية بوت واضحة، بدون curl_cffi وبدون cloudscraper وبدون أي بروكسي. مش بيمسح ومش بيبعت حاجة.
+# بيتشغل يدويًا فقط (workflow_dispatch) ومش على جدول، ومش بيلمس run.yml.
+on:
+  workflow_dispatch:
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Probe stores with a plain request
+        run: |
+          python -m pip install -q requests
+          python - <<'PY'
+          import requests
+          UA = "MozillaFreeDealsBot/1.0 (+price tracker; plain request, no impersonation)"
+          H = {"User-Agent": UA, "Accept-Language": "ar-EG,ar;q=0.9,en;q=0.8", "Accept": "text/html,application/json"}
+          targets = [
+              ("amazon",    "https://www.amazon.eg/s?i=electronics&rh=p_n_deal_type%3A26901098031"),
+              ("amazon-dp", "https://www.amazon.eg/dp/B0CCVKY1CG"),
+              ("noon",      "https://www.noon.com/egypt-ar/deals/?limit=50&page=1"),
+              ("noon-cat",  "https://www.noon.com/egypt-ar/electronics-and-mobiles/televisions/"),
+              ("carrefour", "https://www.carrefouregypt.com/mafegy/ar/search?keyword=nescafe"),
+              ("2b",        "https://2b.com.eg/ar/deals.html?p=1"),
+              ("raneen",    "https://www.raneen.com/ar/deals/appliances-electronics-offers"),
+              ("cairosales", "https://cairosales.com/tv.html?p=1"),
+              ("dream2000", "https://dream2000.com/mobiles.html?p=1"),
+              ("dream-feed", "https://dream2000.com/products.json?limit=250&page=1"),
+              ("jumia",     "https://www.jumia.com.eg/ar/watches-sunglasses/?sort=popularity&page=1"),
+              ("arkhasfeen", "https://arkhasfeen.com/api/deals"),
+          ]
+          for name, url in targets:
+              try:
+                  r = requests.get(url, headers=H, timeout=25)
+                  body = r.text or ""
+                  markers = sum(body.count(m) for m in ('ج.م', 'جنيه', 'EGP', '"price"', 's-search-result', 'product'))
+                  print(f"RESULT {name:12s} status={r.status_code} bytes={len(r.content)} markers={markers} ctype={r.headers.get('content-type','')[:40]}")
+              except Exception as e:
+                  print(f"RESULT {name:12s} ERR {type(e).__name__}: {str(e)[:90]}")
+          PY
