@@ -3679,6 +3679,14 @@ def _grocery_same_product(t1: str, t2: str) -> bool:
 # V52.41 (طلب main 17 ديسمبر): إثبات منافس مستهدف — بدل ما نستنى نفس الموديل يظهر عندنا في متجرين،
 # بنسأل كارفور عن الموديل نفسه لسلعة عندنا. القبول بمطابقة هوية صارمة (نفس الفئة + نفس مفاتيح الموديل
 # + توافق المواصفات)، والسعر اللي بيرجع يدخل نفس قاعدة الـ7% زي أي دليل منافس. أي شك = مفيش إثبات.
+# V52.52 (قرار main 17 ديسمبر): robots بتاع كارفور بيمنع /*keyword=* و/*search=* — يعني البحث عندهم
+# ممنوع علينا. أوقفنا مسار البحث بالكامل (المسح + استعلام المنافس + مرجع البقالة) ونقلنا المسح
+# لصفحات الأقسام المسموحة من plp_ar.xml. لو مطلعش منها حاجة مفيدة، كارفور يتوقف خالص.
+CARR_SEARCH_ALLOWED = False
+CARR_PLP_CATS = ["FEGY1000000", "FEGY1020000", "FEGY1020100", "FEGY1020200", "FEGY1020300",
+                 "FEGY1020400", "FEGY1020500", "FEGY1020600", "FEGY1020700", "FEGY1020900",
+                 "NFEGY3040302", "NFEGY3040301"]
+CARR_PLP_PER_SCAN = 5
 COMP_LOOKUP_PER_SCAN = 5   # V52.46: نص الميزانية — 130 استعلام طلّع تنبيه واحد النهاردة، والباقي يفضل للجروسري
 COMP_LOOKUP_DIAG: Counter = Counter()
 _COMP_LOOKUP_CACHE: Dict[str, int] = {}
@@ -3840,6 +3848,14 @@ MODEL_MEDIAN_DIAG: Counter = Counter()
 # على الأنواع اللي بترد ونبطل اللي بترفض. قياس فقط، مفيش تغيير سلوك هنا.
 AMZ_PAGE_DIAG: Counter = Counter()
 
+# V52.53 (قرار main 17 ديسمبر، البند 2): وزن الساعات. قياسنا: 00:00-08:00 = 1.65 تنبيه/مسحة
+# مقابل 1.01 لبقية اليوم، ونجاح أمازون بينهم 45-64% مقابل 16-25% من 13:00 لـ21:00.
+# فالنهار (12:00-22:00 بتوقيت القاهرة) بنشتري طلبات أمازون أقل: صفحات العائد العالي بس،
+# وبالليل بنكمل القائمة كاملة. إجمالي الطلبات بينزل، وعدد المسحات ما بيتغيرش.
+AMZ_DAY_HOURS = (12, 22)          # من 12:00 لحد 22:00 (بتوقيت القاهرة)
+AMZ_DAY_KEEP_CATS = ("amz_fash_wf", "amz_perf_wf", "amz_comp_wf", "amz_kit_wf", "amz_elec_wf")
+AMZ_HOUR_DIAG: Counter = Counter()
+
 
 def build_model_price_index(history: dict, now: int) -> dict:
     """فهرس مفتاح الموديل → [(متجر, آخر سعر, وقت, لينك)] من قراءات سابقة فقط.
@@ -3944,6 +3960,9 @@ def _comp_query_from_item(it: dict) -> str:
 
 def competitor_price_lookup(it: dict, budget: list) -> int:
     """أقل سعر لكارفور لمنتج مطابق هويته لمنتجنا. 0 لو مش موجود/مش متطابق/انتهت الميزانية."""
+    if not CARR_SEARCH_ALLOWED:   # V52.52: بحث كارفور ممنوع في robots
+        COMP_LOOKUP_DIAG["disabled_robots"] += 1
+        return 0
     if budget[0] <= 0:
         return 0
     q = _comp_query_from_item(it)
@@ -4003,6 +4022,9 @@ def competitor_price_lookup(it: dict, budget: list) -> int:
 
 def carrefour_reference_price(it: dict) -> int:
     """أقل سعر في كارفور لنفس المنتج (نفس الحجم وعدد العبوات وكلمات الاسم). 0 إن لم يوجد/لم يُفحص."""
+    if not CARR_SEARCH_ALLOWED:   # V52.52: بحث كارفور ممنوع في robots — المرجع ده اتوقف
+        FETCH_FAIL["carrefour"]["ref_disabled_robots"] += 1
+        return 0
     title = str(it.get("title", ""))
     _d0, size, cnt, _e0 = _grocery_ident(title)
     toks = _grocery_tokens(title)
@@ -5126,6 +5148,23 @@ def main() -> None:
         ARK_DISC_DIAG["pause_loaded_remaining_min" if ARK_PAUSE["until"] > t0 else "probe_due"] += int(max(0, ARK_PAUSE["until"] - t0) // 60) or 1
 
     git_ok = False
+    # V52.53: وزن الساعات — النهار بنبعت أنواع الصفحات ذات العائد بس، وبالليل القائمة كاملة
+    _hour_cairo = (time.gmtime().tm_hour + 2) % 24   # القاهرة = UTC+2 (مفيش توقيت صيفي في ديسمبر)
+    _day_mode = AMZ_DAY_HOURS[0] <= _hour_cairo < AMZ_DAY_HOURS[1]
+    _amz_before = len(amazon_urls)
+    if _day_mode:
+        # النهار: صفحات الأقسام ذات العائد + صفحة عروض واحدة. بدون صفحات ثانية ولا كلمات مفتاحية ولا آيباد.
+        _cat_kept = [u for u in amazon_urls if u[2] in AMZ_DAY_KEEP_CATS]
+        _deal_kept = [u for u in amazon_urls if u[2] == "amz_lightning"][:1]
+        amazon_urls = _cat_kept + _deal_kept
+    rules["amz_hour_mode"] = "day" if _day_mode else "night"
+    AMZ_HOUR_DIAG["day" if _day_mode else "night"] += 1
+    AMZ_HOUR_DIAG["urls_before"] += _amz_before
+    AMZ_HOUR_DIAG["urls_after"] += len(amazon_urls)
+    if _day_mode and len(amazon_urls) >= _amz_before:
+        EXP_AUDIT["ERROR_day_mode_not_applied"] += 1   # V52.44: الوضع لازم يظهر لو ما اتطبقش
+        log("🚨 وضع النهار مطلوب وما قللش طلبات أمازون — لازم يظهر في stats")
+    log(f"🕒 وزن الساعات: {rules['amz_hour_mode']} (الساعة {_hour_cairo:02d}) — طلبات أمازون {_amz_before} → {len(amazon_urls)}")
     stores: List[dict] = []
     store_diag: Dict[str, dict] = {}
     total_sent = 0
@@ -5169,10 +5208,12 @@ def main() -> None:
                 continue
             active_stores.append(st)
         stores = active_stores
-        _carr_kws = _select_evolving_keywords(SINGLE_KEYWORD_POOLS["GROC"], rules.get("keyword_scores", {}) if isinstance(rules.get("keyword_scores"), dict) else {}, 5, safe_int(rules.get("run_counter")))
+        # V52.52: صفحات أقسام (PLP) مسموحة في robots، بتدور كل مسحة — بدل البحث الممنوع
+        _carr_rot = safe_int(rules.get("run_counter")) * CARR_PLP_PER_SCAN
+        _carr_cats = [CARR_PLP_CATS[(_carr_rot + _i) % len(CARR_PLP_CATS)] for _i in range(min(CARR_PLP_PER_SCAN, len(CARR_PLP_CATS)))]
         stores.append({"id": "carrefour", "name": "كارفور مصر (Carrefour)", "domain": "https://www.carrefouregypt.com", "type": "carrefour",
                        "max_deals": MAX_DEALS_OTHER,
-                       "urls": [("https://www.carrefouregypt.com/mafegy/ar/search?keyword=" + urllib.parse.quote(k), "GROC", "carr_groc") for k in _carr_kws]})
+                       "urls": [("https://www.carrefouregypt.com/mafegy/ar/c/" + _c, "GROC", "carr_plp") for _c in _carr_cats]})
         stores.append({"id": "arkdisc", "name": "أرخص فين (اكتشاف)", "domain": "https://arkhasfeen.com", "type": "general",
                        "max_deals": 12, "urls": []})
         if FRIENDSITE_ENABLED:
@@ -5962,7 +6003,7 @@ def main() -> None:
                                   "rejects": dict(d_["reject_reasons"]),
                                   "fetch_fail": dict(FETCH_FAIL.get(sid_, {})),
                                   "backoff_s": round(BOT_BACKOFF.get(sid_, 0), 1)} for sid_, d_ in store_diag.items()},
-                "ark_discovery": dict(ARK_DISC_DIAG), "tg_leads": dict(TG_LEAD_DIAG), "ark_oracle": dict(ARK_ORACLE_DIAG), "watch": dict(WATCH_DIAG), "exp": {"mode": str(rules.get("exp_mode") or ""), "paced": bool(rules.get("exp_paced_applied")), "depth": bool(rules.get("exp_depth_applied")), "req_paced": bool(rules.get("exp_paced_req")), "req_depth": bool(rules.get("exp_depth_req")), "audit": dict(EXP_AUDIT)}, "comp_lookup": dict(COMP_LOOKUP_DIAG), "friendsite": dict(FRIENDSITE_DIAG), "model_median": dict(MODEL_MEDIAN_DIAG), "amz_pages": dict(AMZ_PAGE_DIAG), "noon_rating": dict(NOON_RATING_DIAG), "browser": dict(BROWSER_DIAG), "browser_used": _BROWSER.get("which", ""),
+                "ark_discovery": dict(ARK_DISC_DIAG), "tg_leads": dict(TG_LEAD_DIAG), "ark_oracle": dict(ARK_ORACLE_DIAG), "watch": dict(WATCH_DIAG), "exp": {"mode": str(rules.get("exp_mode") or ""), "paced": bool(rules.get("exp_paced_applied")), "depth": bool(rules.get("exp_depth_applied")), "req_paced": bool(rules.get("exp_paced_req")), "req_depth": bool(rules.get("exp_depth_req")), "audit": dict(EXP_AUDIT)}, "comp_lookup": dict(COMP_LOOKUP_DIAG), "friendsite": dict(FRIENDSITE_DIAG), "model_median": dict(MODEL_MEDIAN_DIAG), "amz_pages": dict(AMZ_PAGE_DIAG), "amz_hours": dict(AMZ_HOUR_DIAG), "noon_rating": dict(NOON_RATING_DIAG), "browser": dict(BROWSER_DIAG), "browser_used": _BROWSER.get("which", ""),
                 "lowqta": dict(LQ_DIAG),
                 "by_cat": dict(CAT_DIAG),
                 "kw_raw": dict(KW_RAW),
