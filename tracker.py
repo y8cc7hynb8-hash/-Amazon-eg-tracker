@@ -3837,6 +3837,60 @@ MODEL_MEDIAN_MIN_DROP_PCT = 10
 MODEL_MEDIAN_DIAG: Counter = Counter()
 
 
+def build_model_price_index(history: dict, now: int) -> dict:
+    """فهرس مفتاح الموديل → [(متجر, آخر سعر, وقت, لينك)] من قراءات سابقة فقط.
+    بيتبني مرة واحدة في أول المسحة قبل ما نسجل أي سعر النهاردة، فسعر السلعة نفسها مايدخلش في وسيطها."""
+    idx: Dict[str, list] = {}
+    if not isinstance(history, dict):
+        return idx
+    for link, rec in history.items():
+        if not isinstance(rec, dict):
+            continue
+        vk_h = str(rec.get("vk") or "")
+        st_h = str(rec.get("st") or "")
+        pts = rec.get("pts")
+        if not vk_h or not st_h or not isinstance(pts, list) or not pts:
+            continue
+        last_ts, last_p = 0, 0
+        for pt in pts:
+            try:
+                ts_h, p_h = safe_int(pt[0]), safe_int(pt[1])
+            except Exception:
+                continue
+            if p_h > 0 and ts_h >= last_ts:
+                last_ts, last_p = ts_h, p_h
+        if last_p <= 0 or now - last_ts > MODEL_MEDIAN_MAX_AGE:
+            continue
+        idx.setdefault(vk_h, []).append((st_h, last_p, last_ts, link))
+    return idx
+
+
+def model_median_from_index(idx: dict, vk: str, cur: int, my_canon: str, now: int) -> Tuple[int, int, int, int]:
+    """(وسيط, عدد المتاجر, عمر أقدم سعر بالأيام, عدد القراءات اللي نطاق السعر رفضها)."""
+    rows = (idx or {}).get(vk) or []
+    if not rows or cur <= 0:
+        return (0, 0, 0, 0)
+    prices: List[int] = []
+    stores: Set[str] = set()
+    oldest = now
+    fresh = False
+    band_rejected = 0
+    for st_h, p_h, ts_h, _link in rows:
+        if not st_h or st_h == my_canon:
+            continue
+        if not (cur * 0.45 <= p_h <= cur * 2.25):
+            band_rejected += 1
+            continue
+        prices.append(p_h)
+        stores.add(st_h)
+        oldest = min(oldest, ts_h)
+        if now - ts_h <= MODEL_MEDIAN_FRESH_AGE:
+            fresh = True
+    if len(stores) < MODEL_MEDIAN_MIN_STORES or not fresh:
+        return (0, 0, 0, band_rejected)
+    return (int(statistics.median(prices)), len(stores), max(0, (now - oldest) // DAY), band_rejected)
+
+
 def model_market_median(market_index: dict, vk: str, cur: int, my_canon: str, now: int) -> Tuple[int, int, int]:
     """(وسيط سوق الموديل, عدد المتاجر, عمر أقدم سعر بالأيام). 0 لو الشروط مش مكتملة."""
     if not vk or cur <= 0 or not isinstance(market_index, dict):
@@ -4137,7 +4191,9 @@ def record_and_analyze_history(
     clean_link: str,
     cur_price: int,
     now: int,
-    allow_write: bool = True
+    allow_write: bool = True,
+    variant_key: str = "",
+    store_canon: str = ""
 ) -> Dict[str, Any]:
     prev_sent = state.get(deal_hash)
     if isinstance(prev_sent, dict) and not prev_sent.get("auto_rewarded"):
@@ -4208,7 +4264,17 @@ def record_and_analyze_history(
     if allow_write:
         # صفحات البروكسي المخزنة لا تُكتب كنقاط سعر جديدة حتى لا تلوث قاعدة المقارنة
         updated_pts = sorted((ts, p) for ts, p in daily_buckets.values() if 1600000000 < ts <= now and ts >= cutoff_90)
-        history[clean_link] = {"pts": [[ts, p] for ts, p in updated_pts], "ts": now}
+        _rec = {"pts": [[ts, p] for ts, p in updated_pts], "ts": now}
+        # V52.49: بنحفظ مفتاح الموديل والمتجر مع كل قراءة جديدة (من هنا ورايح فقط).
+        # ممنوع نستنتج مفتاح لقراءة قديمة — تخمين واحد بيسمم الوسيط كله.
+        _prev = history.get(clean_link) if isinstance(history.get(clean_link), dict) else {}
+        _vk_new = str(variant_key or _prev.get("vk") or "")
+        _st_new = str(store_canon or _prev.get("st") or "")
+        if _vk_new:
+            _rec["vk"] = _vk_new
+        if _st_new:
+            _rec["st"] = _st_new
+        history[clean_link] = _rec
     return stats
 
 
@@ -5033,6 +5099,9 @@ def main() -> None:
         SAT_BASE_KEYS.update(state.keys())
         log(f"🛰 وضع اللابتوب: أرخص فين فقط | ذاكرة مشتركة {len(state)} (منها {_m} من قائمة اللابتوب)")
     history = sanitize_history(load_json(HISTORY_FILE), now)
+    MODEL_PRICE_IDX = build_model_price_index(history, now)   # V52.49: فهرس وسيط السوق (قراءات سابقة فقط)
+    MODEL_MEDIAN_DIAG["hist_keys"] = len(MODEL_PRICE_IDX)
+    MODEL_MEDIAN_DIAG["hist_keys_2stores"] = sum(1 for _v in MODEL_PRICE_IDX.values() if len({r[0] for r in _v}) >= 2)
     rules = sanitize_rules(load_rules())
     BOT_BACKOFF.update({str(k): safe_float(v) for k, v in (rules.get("fetch_backoff") or {}).items() if safe_float(v) > 0})   # V48.1: تراجع الجلب يستمر بين الجولات
     market_index = sanitize_market_index(load_json(MARKET_FILE), now)
@@ -5245,7 +5314,10 @@ def main() -> None:
                     diag["reject_reasons"]["recently_sent_variant_14d"] += 1
                     continue
 
-                h_stats = record_and_analyze_history(history, state, rules, deal_hash, clean_link, it["price"], now, allow_write=not it.get("via_proxy"))
+                h_stats = record_and_analyze_history(history, state, rules, deal_hash, clean_link, it["price"], now,
+                                                     allow_write=not it.get("via_proxy"),
+                                                     variant_key=(v_key if it.get("exact_model") else ""),
+                                                     store_canon=str(it.get("canonical_seller") or ""))
                 model_baseline_med = update_and_get_model_baseline(rules, v_key, it["price"], it["exact_model"], now)
 
                 if it.get("ark_disc"):
@@ -5308,7 +5380,17 @@ def main() -> None:
                 # V52.48: مفيش إثبات مباشر؟ جرّب وسيط سوق الموديل من فهرسنا (متجرين+ غير متجرنا)
                 _mm_med, _mm_stores, _mm_age = 0, 0, 0
                 if not comp_prices and it["exact_model"] and v_key:
-                    _mm_med, _mm_stores, _mm_age = model_market_median(market_index, v_key, it["price"], my_canon, now)
+                    _mm_med, _mm_stores, _mm_age, _mm_band = model_median_from_index(MODEL_PRICE_IDX, v_key, it["price"], my_canon, now)
+                    if _mm_band:
+                        MODEL_MEDIAN_DIAG["band_rejected"] += _mm_band
+                    if _mm_med:
+                        MODEL_MEDIAN_DIAG["source_history"] += 1
+                    else:
+                        _mm_med, _mm_stores, _mm_age = model_market_median(market_index, v_key, it["price"], my_canon, now)
+                        if _mm_med:
+                            MODEL_MEDIAN_DIAG["source_index"] += 1
+                    if _mm_med and round((_mm_med - it["price"]) / _mm_med * 100) > 50:
+                        MODEL_MEDIAN_DIAG["drop_too_big"] += 1
                     MODEL_MEDIAN_DIAG["eligible" if _mm_med else "no_median"] += 1
 
                 is_deal, deal_type, ref_price, saving_pct, conf_score, reason, needs_live = evaluate_deal_strict(
