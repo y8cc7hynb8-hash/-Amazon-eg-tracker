@@ -3672,6 +3672,89 @@ def _grocery_same_product(t1: str, t2: str) -> bool:
     return True
 
 
+# V52.41 (طلب main 17 ديسمبر): إثبات منافس مستهدف — بدل ما نستنى نفس الموديل يظهر عندنا في متجرين،
+# بنسأل كارفور عن الموديل نفسه لسلعة عندنا. القبول بمطابقة هوية صارمة (نفس الفئة + نفس مفاتيح الموديل
+# + توافق المواصفات)، والسعر اللي بيرجع يدخل نفس قاعدة الـ7% زي أي دليل منافس. أي شك = مفيش إثبات.
+COMP_LOOKUP_PER_SCAN = 10
+COMP_LOOKUP_DIAG: Counter = Counter()
+_COMP_LOOKUP_CACHE: Dict[str, int] = {}
+
+
+def _comp_query_from_item(it: dict) -> str:
+    try:
+        vk = str(it.get("variant_key") or "")
+        parts = vk.split("|")
+        brand = parts[1].replace("-", " ") if len(parts) > 1 else ""
+        model = parts[2].replace("-", " ") if len(parts) > 2 else ""
+        extra = " ".join(x.replace("-", " ") for x in parts[3:6] if x)
+        q = " ".join(x for x in (brand, model, extra) if x).strip()
+        q = re.sub(r"\s+", " ", q)
+        if len(q) < 6 or len(q) > 90:
+            return ""
+        return q
+    except Exception:
+        return ""
+
+
+def competitor_price_lookup(it: dict, budget: list) -> int:
+    """أقل سعر لكارفور لمنتج مطابق هويته لمنتجنا. 0 لو مش موجود/مش متطابق/انتهت الميزانية."""
+    if budget[0] <= 0:
+        return 0
+    q = _comp_query_from_item(it)
+    if not q:
+        COMP_LOOKUP_DIAG["no_query"] += 1
+        return 0
+    key = q.lower()
+    if key in _COMP_LOOKUP_CACHE:
+        return _COMP_LOOKUP_CACHE[key]
+    with _CARREFOUR_LOCK:
+        if _CARREFOUR_STATE["used"] >= CARREFOUR_BUDGET_PER_SCAN:
+            COMP_LOOKUP_DIAG["budget_out"] += 1
+            return 0
+        _CARREFOUR_STATE["used"] += 1
+        budget[0] -= 1
+        gap = 1.2 - (time.time() - _CARREFOUR_LAST[0])
+        if gap > 0:
+            time.sleep(gap)
+        _CARREFOUR_LAST[0] = time.time()
+    best = 0
+    try:
+        url = "https://www.carrefouregypt.com/mafegy/ar/search?keyword=" + urllib.parse.quote(q)
+        r = cffi_requests.get(url, headers={"Accept-Language": AR_LANG}, impersonate="chrome131", timeout=15) if HAS_CFFI else requests.get(url, headers={"User-Agent": random.choice(UA_LIST)}, timeout=15)
+        COMP_LOOKUP_DIAG["requests"] += 1
+        if r.status_code != 200 or len(r.text) < 20000:
+            FETCH_FAIL["carrefour"][f"comp_status_{r.status_code}"] += 1
+            return 0
+        my_keys = set(it.get("lookup_keys") or [])
+        my_specs = it.get("specs") or {}
+        my_cat = it.get("category", "GEN")
+        my_price = safe_int(it.get("price"))
+        for m in _CARR_ITEM_RE.finditer(r.text):
+            title = m.group(2).strip()
+            pr = safe_float(m.group(4).replace(",", ""))
+            if pr <= 0 or not title:
+                continue
+            idr = analyze_product_identity(title)
+            if idr.get("category") != my_cat:
+                continue
+            if not (set(idr.get("lookup_keys") or []) & my_keys):
+                continue
+            if not specs_are_compatible(my_specs, idr.get("specs", {}), my_cat):
+                continue
+            pi = int(round(pr))
+            if my_price and not (my_price * 0.45 <= pi <= my_price * 2.25):
+                continue
+            if best == 0 or pi < best:
+                best = pi
+        COMP_LOOKUP_DIAG["matched" if best else "no_match"] += 1
+    except Exception as _ce:
+        COMP_LOOKUP_DIAG["err"] += 1
+        FETCH_FAIL["carrefour"]["comp_exc_" + type(_ce).__name__] += 1
+        return 0
+    _COMP_LOOKUP_CACHE[key] = best
+    return best
+
+
 def carrefour_reference_price(it: dict) -> int:
     """أقل سعر في كارفور لنفس المنتج (نفس الحجم وعدد العبوات وكلمات الاسم). 0 إن لم يوجد/لم يُفحص."""
     title = str(it.get("title", ""))
@@ -4864,6 +4947,7 @@ def main() -> None:
         pre_candidates: List[dict] = []
         ark_budget = [ARK_MARKET_BUDGET]
         ark_store_used: Dict[str, int] = defaultdict(int)
+        comp_budget = [COMP_LOOKUP_PER_SCAN]   # V52.41: ميزانية استعلامات المنافس المستهدفة
 
         for st in stores:
             sid, sname = st["id"], st["name"]
@@ -4947,6 +5031,13 @@ def main() -> None:
                         diag["reject_reasons"]["carrefour_ref_found"] += 1
                         if it["price"] * 0.45 <= _cp <= it["price"] * 2.25:
                             comp_prices.append((_cp, "carrefour"))
+
+                # V52.41: لو مفيش دليل منافس من فهرسنا، نسأل كارفور عن نفس الموديل (بميزانية صغيرة لكل مسحة)
+                if not comp_prices and it["exact_model"] and safe_int(it["price"]) >= 500 \
+                        and item_cat != "GROC" and safe_int(h_stats.get("obs_days_30d")) >= 3:
+                    _cp2 = competitor_price_lookup(it, comp_budget)
+                    if _cp2 > 0:
+                        comp_prices.append((_cp2, "carrefour"))
 
                 if comp_prices:
                     comp_prices.sort(key=lambda x: x[0])
@@ -5493,7 +5584,7 @@ def main() -> None:
                                   "rejects": dict(d_["reject_reasons"]),
                                   "fetch_fail": dict(FETCH_FAIL.get(sid_, {})),
                                   "backoff_s": round(BOT_BACKOFF.get(sid_, 0), 1)} for sid_, d_ in store_diag.items()},
-                "ark_discovery": dict(ARK_DISC_DIAG), "tg_leads": dict(TG_LEAD_DIAG), "ark_oracle": dict(ARK_ORACLE_DIAG), "watch": dict(WATCH_DIAG), "noon_rating": dict(NOON_RATING_DIAG), "browser": dict(BROWSER_DIAG), "browser_used": _BROWSER.get("which", ""),
+                "ark_discovery": dict(ARK_DISC_DIAG), "tg_leads": dict(TG_LEAD_DIAG), "ark_oracle": dict(ARK_ORACLE_DIAG), "watch": dict(WATCH_DIAG), "comp_lookup": dict(COMP_LOOKUP_DIAG), "noon_rating": dict(NOON_RATING_DIAG), "browser": dict(BROWSER_DIAG), "browser_used": _BROWSER.get("which", ""),
                 "lowqta": dict(LQ_DIAG),
                 "by_cat": dict(CAT_DIAG),
                 "kw_raw": dict(KW_RAW),
