@@ -3044,6 +3044,59 @@ def discover_arkhasfeen_search(run_counter: int, known_links: Set[str], custom_b
     return out
 
 
+# V52.42 (طلب المستخدم 17 ديسمبر): مصدر اكتشاف من متتبع أسعار صديقه (m-alaa.co/amazontrack).
+# بياناتهم بتدخل خط المعالجة العادي، والتحقق عندنا زي أي سلعة: تاريخ أسعارنا أو مقارنة متجر.
+# سعرهم ما بيتكتبش في تاريخنا أبدًا (no_hist_write)، ومفيش تنبيه إلا بعد تحقق مباشر من صفحة أمازون.
+MALAA_URL = "https://m-alaa.co/amazontrack/data.php"
+MALAA_MAX_ITEMS = 40
+MALAA_DIAG: Counter = Counter()
+
+
+def discover_malaa_items(custom_blocked: Set[str], custom_bigrams: Set[str]) -> List[dict]:
+    out: List[dict] = []
+    try:
+        r = requests.get(MALAA_URL, params={"v": int(time.time())},
+                         headers={"Accept": "application/json",
+                                  "User-Agent": random.choice(UA_LIST) if UA_LIST else "Mozilla/5.0"},
+                         timeout=20)
+        MALAA_DIAG["status_" + str(r.status_code)] += 1
+        if r.status_code != 200:
+            return out
+        j = r.json()
+        items = j.get("items") or {}
+        sec = j.get("sections") or {}
+        order = [str(a) for a in (sec.get("genuine") or [])][:MALAA_MAX_ITEMS]
+        if not order:
+            order = [str(a) for a in list(items.keys())[:MALAA_MAX_ITEMS]]
+        MALAA_DIAG["seen"] += len(order)
+        for asin in order:
+            d = items.get(asin) or items.get(asin.upper()) or {}
+            if not isinstance(d, dict):
+                continue
+            price = safe_int(d.get("p"))
+            title = str(d.get("t") or "").strip()
+            if price <= 0 or len(title) < 10:
+                continue
+            link = f"https://www.amazon.eg/dp/{asin}"
+            ident = analyze_product_identity(title)
+            if not ident.get("exact_model"):
+                MALAA_DIAG["no_identity"] += 1
+                continue
+            out.append({
+                "title": title, "price": price, "old": 0, "link": link,
+                "store": "أمازون مصر (Amazon)", "canonical_seller": "amazon",
+                "sid": "amazon", "page_sid": "amazon", "via_proxy": False, "no_hist_write": True,
+                "sig": ident["sig"], "lookup_keys": ident["lookup_keys"], "variant_key": ident["variant_key"],
+                "search_query": ident["search_query"], "core_tokens": ident["core_tokens"], "specs": ident["specs"],
+                "exact_model": True, "brand": ident["brand"], "category": ident["category"],
+                "kw": "malaa_track", "rating": 0, "reviews": 0,
+            })
+        MALAA_DIAG["items"] += len(out)
+    except Exception as _me:
+        MALAA_DIAG["err_" + type(_me).__name__] += 1
+    return out
+
+
 def discover_arkhasfeen_items(custom_blocked: Set[str], custom_bigrams: Set[str]) -> List[dict]:
     """اكتشاف مرشحين من قوائم «أرخص فين» (deals + gaps). هؤلاء مرشحون فقط: لا يُرسل أي شيء قبل
     إعادة فحص صفحة المتجر الحية + تأكيد أرخص سعر مقابل بقية المتاجر لنفس الموديل بنفس المطابقة الصارمة."""
@@ -4919,6 +4972,15 @@ def main() -> None:
         except Exception as e:
             log(f"⚠ خطأ اكتشاف أرخص فين: {e}")
 
+        try:
+            _ml = discover_malaa_items(custom_blocked, custom_bigrams)
+            if _ml:
+                store_diag["amazon"]["raw"] += len(_ml)
+                all_raw_items.extend(_ml)
+                log(f"🔗 متتبع الصديق: {len(_ml)} سلعة دخلت خط التحقق")
+        except Exception as _e:
+            log(f"⚠ خطأ مصدر متتبع الصديق: {_e}")
+
         log(f"📦 إجمالي السلع المستخرجة: {len(all_raw_items):,} سلعة.")
         # V52.18: قياس فقط — كم سلعة تُستخرج من كل مصدر/كلمة بحث، لنعرف هل مصدر التابلت الجديد يصل أصلاً
         KW_RAW.update(str(_it.get("kw") or "") for _it in all_raw_items)
@@ -4986,7 +5048,7 @@ def main() -> None:
                     diag["reject_reasons"]["recently_sent_variant_14d"] += 1
                     continue
 
-                h_stats = record_and_analyze_history(history, state, rules, deal_hash, clean_link, it["price"], now, allow_write=not it.get("via_proxy"))
+                h_stats = record_and_analyze_history(history, state, rules, deal_hash, clean_link, it["price"], now, allow_write=not (it.get("via_proxy") or it.get("no_hist_write")))
                 model_baseline_med = update_and_get_model_baseline(rules, v_key, it["price"], it["exact_model"], now)
 
                 if it.get("ark_disc"):
@@ -5584,7 +5646,7 @@ def main() -> None:
                                   "rejects": dict(d_["reject_reasons"]),
                                   "fetch_fail": dict(FETCH_FAIL.get(sid_, {})),
                                   "backoff_s": round(BOT_BACKOFF.get(sid_, 0), 1)} for sid_, d_ in store_diag.items()},
-                "ark_discovery": dict(ARK_DISC_DIAG), "tg_leads": dict(TG_LEAD_DIAG), "ark_oracle": dict(ARK_ORACLE_DIAG), "watch": dict(WATCH_DIAG), "comp_lookup": dict(COMP_LOOKUP_DIAG), "noon_rating": dict(NOON_RATING_DIAG), "browser": dict(BROWSER_DIAG), "browser_used": _BROWSER.get("which", ""),
+                "ark_discovery": dict(ARK_DISC_DIAG), "tg_leads": dict(TG_LEAD_DIAG), "ark_oracle": dict(ARK_ORACLE_DIAG), "watch": dict(WATCH_DIAG), "malaa": dict(MALAA_DIAG), "comp_lookup": dict(COMP_LOOKUP_DIAG), "noon_rating": dict(NOON_RATING_DIAG), "browser": dict(BROWSER_DIAG), "browser_used": _BROWSER.get("which", ""),
                 "lowqta": dict(LQ_DIAG),
                 "by_cat": dict(CAT_DIAG),
                 "kw_raw": dict(KW_RAW),
