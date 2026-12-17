@@ -3684,6 +3684,147 @@ COMP_LOOKUP_DIAG: Counter = Counter()
 _COMP_LOOKUP_CACHE: Dict[str, int] = {}
 
 
+# V52.47 (طلب main 17 ديسمبر، وصاحب الموقع بيقول إن عنده إذن): متتبع صديق كمصدر اكتشاف.
+# robots.txt بتاع m-alaa.co بيسمح بصفحات الزائر (/amazontrack/c/<قسم> و /amazontrack/p/<asin>)،
+# والممنوع بس /amazontrack/go/ و data.php و p.php. الصفحة بترد على طلب عادي بدون تمثيل متصفح
+# (200، والعروض نفسها جوه الـHTML). الدور هنا **اكتشاف فقط**: بناخد كود أمازون (ASIN) وحكمهم،
+# وبعدين بنجيب السعر بأنفسنا من صفحة أمازون ونحسب وسيطنا إحنا. مفيش رقم منهم بيدخل تيليجرام.
+FRIENDSITE_ENABLED = True
+FRIENDSITE_URL = "https://m-alaa.co/amazontrack/c/"
+FRIENDSITE_CATS = ["beauty", "car", "creator_gear", "gaming", "headphones", "health_care", "home_kitchen",
+                   "islamic_gadgets", "laptops", "large_appliances", "mobiles", "networking", "office",
+                   "pc_accessories", "perfumes", "power", "smart_home", "speakers", "storage", "tablets",
+                   "tools", "tv", "wearables"]
+FRIENDSITE_MAX_ITEMS = 4        # كام منتج نجيب سعره بأنفسنا في المسحة
+FRIENDSITE_BUDGET_S = 45.0      # سقف وقت المصدر في المسحة
+FRIENDSITE_UA = "MozillaFreeDealsBot/1.0 (+price tracker; plain request, no impersonation)"
+FRIENDSITE_DIAG: Counter = Counter()
+
+_FS_CARD = re.compile(r'<a class="pc" href="(/amazontrack/p/([A-Z0-9]{10})/[^"]*)">(.*?)</a>', re.S)
+_FS_T = re.compile(r'<div class="t"[^>]*>(.*?)</div>', re.S)
+_FS_L = re.compile(r'<span class="v[^"]*">(.*?)</span>', re.S)
+_FS_P = re.compile(r'<bdi>([^<]*)</bdi>', re.S)
+_FS_I = re.compile(r'<img src="([^"]+)"')
+
+
+def _fs_num(t: str) -> int:
+    try:
+        m = re.search(r'([\d,]+)', htmllib.unescape(str(t or "")))
+        return int(re.sub(r'[^\d]', '', m.group(1))) if m else 0
+    except Exception:
+        return 0
+
+
+def _fs_parse(page: str) -> List[dict]:
+    """كل كارت في صفحة القسم: ASIN + عنوان + سعرهم + حكمهم. تحليل نصوص فقط، مفيش تشغيل جافاسكريبت."""
+    out: List[dict] = []
+    try:
+        for href, asin, body in _FS_CARD.findall(page or ""):
+            _t, _l, _p, _i = _FS_T.search(body), _FS_L.search(body), _FS_P.search(body), _FS_I.search(body)
+            if not (_t and _p):
+                continue
+            label = htmllib.unescape(_l.group(1)).strip() if _l else ""
+            price = _fs_num(_p.group(1))
+            title = re.sub(r'\s+', ' ', htmllib.unescape(_t.group(1))).strip()
+            if not title or price <= 0:
+                continue
+            drop = 0
+            _dm = re.search(r'(\d{1,2})\s*%', label)
+            if _dm:
+                drop = safe_int(_dm.group(1))
+            out.append({"asin": asin, "title": title, "their_price": price, "label": label,
+                        "real_drop": label.startswith("نزول فعلي"), "claimed_drop": label.startswith("أمازون كاتبة خصم"),
+                        "drop_pct": drop, "img": (_i.group(1) if _i else "")})
+    except Exception as e:
+        FRIENDSITE_DIAG["parse_err"] += 1
+        log(f"⚠ تحليل صفحة المتتبع الخارجي: {type(e).__name__}")
+    return out
+
+
+def discover_friendsite(rules: dict, now: int) -> List[dict]:
+    """مرشحون من متتبع صديق (اكتشاف فقط). كل عنصر لازم يعدي تحققنا إحنا: بنجيب السعر من صفحة أمازون
+    بنفسنا، وتاريخنا إحنا هو المرجع، ومفيش إرسال قبل نفس الفحوص الصارمة."""
+    out: List[dict] = []
+    if not FRIENDSITE_ENABLED:
+        FRIENDSITE_DIAG["disabled"] += 1
+        return out
+    t_start = time.time()
+    try:
+        idx = safe_int(rules.get("fs_cat_idx")) % max(1, len(FRIENDSITE_CATS))
+        cat = FRIENDSITE_CATS[idx]
+        rules["fs_cat_idx"] = (idx + 1) % max(1, len(FRIENDSITE_CATS))
+        FRIENDSITE_DIAG["cat_" + cat] += 1
+        FRIENDSITE_DIAG["scans"] += 1
+        page = ""
+        try:
+            _r = requests.get(FRIENDSITE_URL + cat, headers={"User-Agent": FRIENDSITE_UA}, timeout=20)
+            FRIENDSITE_DIAG["req_ok" if _r.status_code == 200 else f"req_http_{_r.status_code}"] += 1
+            if _r.status_code == 200:
+                page = _r.text or ""
+        except Exception as e:
+            FRIENDSITE_DIAG["req_err"] += 1
+            log(f"⚠ المتتبع الخارجي: فشل الطلب ({type(e).__name__})")
+        if not page:
+            return out
+        cards = _fs_parse(page)
+        FRIENDSITE_DIAG["items_parsed"] += len(cards)
+        if not cards:
+            FRIENDSITE_DIAG["empty_page"] += 1
+            return out
+        # أولوية: «نزول فعلي» عندهم، وبعدها اللي أمازون كاتبة عليه خصم (لسه مش متأكدين منه)
+        real = sorted([c for c in cards if c["real_drop"]], key=lambda c: -c["drop_pct"])
+        claimed = sorted([c for c in cards if c["claimed_drop"]], key=lambda c: -c["drop_pct"])
+        FRIENDSITE_DIAG["real_drop_seen"] += len(real)
+        FRIENDSITE_DIAG["claimed_seen"] += len(claimed)
+        picks = (real + claimed)[:FRIENDSITE_MAX_ITEMS * 2]
+        checked = 0
+        for c in picks:
+            if checked >= FRIENDSITE_MAX_ITEMS or (time.time() - t_start) > FRIENDSITE_BUDGET_S:
+                FRIENDSITE_DIAG["budget_stop"] += 1
+                break
+            amz_url = "https://www.amazon.eg/dp/" + c["asin"]
+            ident = analyze_product_identity(c["title"])
+            if any(w in normalize_text(c["title"]) for w in (rules.get("blocked_keywords") or [])):
+                FRIENDSITE_DIAG["blocked_kw"] += 1
+                continue
+            checked += 1
+            own_p, own_old = recheck_own_prices({"link": amz_url, "sid": "friendsite", "page_sid": "amazon"})
+            if own_p <= 0:
+                FRIENDSITE_DIAG["own_price_fail"] += 1
+                if c["real_drop"] and FRIENDSITE_DIAG["tab_added"] < 2:
+                    if _add_possible(amz_url, c["title"], "أمازون مصر (Amazon)", ident.get("category", "GEN"),
+                                     c["their_price"], 0, "من متتبع خارجي — ماقدرناش نتأكد من السعر بأنفسنا (أمازون محجوبة)",
+                                     now=now):
+                        FRIENDSITE_DIAG["tab_added"] += 1
+                continue
+            FRIENDSITE_DIAG["own_price_ok"] += 1
+            if c["real_drop"]:
+                FRIENDSITE_DIAG["real_drop_checked"] += 1
+                if c["their_price"] > 0 and abs(own_p - c["their_price"]) <= max(50, c["their_price"] * 0.03):
+                    FRIENDSITE_DIAG["their_drop_confirmed"] += 1
+                else:
+                    FRIENDSITE_DIAG["their_drop_mismatch"] += 1
+            if c["img"]:
+                _note_img(amz_url, c["img"])
+            out.append({
+                "title": c["title"], "price": own_p, "old": own_old if own_old > own_p else 0,
+                "link": amz_url, "store": "أمازون مصر (Amazon)", "canonical_seller": "amazon",
+                "sid": "friendsite", "page_sid": "amazon", "via_proxy": False,
+                "sig": ident["sig"], "lookup_keys": ident["lookup_keys"], "variant_key": ident["variant_key"],
+                "search_query": ident["search_query"], "core_tokens": ident["core_tokens"], "specs": ident["specs"],
+                "exact_model": ident["exact_model"], "brand": ident["brand"], "category": ident["category"],
+                "kw": "friendsite", "rating": 0, "reviews": 0,
+            })
+            FRIENDSITE_DIAG["candidates"] += 1
+        log(f"🔭 متتبع خارجي [{cat}]: {len(cards)} منتج في الصفحة، {len(real)} نزول فعلي عندهم، "
+            f"جيبنا سعر {FRIENDSITE_DIAG['own_price_ok']} بأنفسنا، مرشحين {len(out)}، "
+            f"وقت {time.time() - t_start:.1f}ث")
+    except Exception as e:
+        FRIENDSITE_DIAG["err"] += 1
+        log(f"⚠ خطأ المتتبع الخارجي: {type(e).__name__}: {e}")
+    return out
+
+
 def _comp_query_from_item(it: dict) -> str:
     try:
         vk = str(it.get("variant_key") or "")
@@ -4899,6 +5040,9 @@ def main() -> None:
                        "urls": [("https://www.carrefouregypt.com/mafegy/ar/search?keyword=" + urllib.parse.quote(k), "GROC", "carr_groc") for k in _carr_kws]})
         stores.append({"id": "arkdisc", "name": "أرخص فين (اكتشاف)", "domain": "https://arkhasfeen.com", "type": "general",
                        "max_deals": 12, "urls": []})
+        if FRIENDSITE_ENABLED:
+            stores.append({"id": "friendsite", "name": "أمازون مصر (Amazon)", "domain": "https://m-alaa.co",
+                           "type": "general", "max_deals": 4, "urls": []})
         if SAT:
             stores = [s_ for s_ in stores if s_["id"] in SAT_ONLY_STORES]
             BOT_BACKOFF.clear()
@@ -4969,6 +5113,15 @@ def main() -> None:
                 all_raw_items.extend(_disc)
         except Exception as e:
             log(f"⚠ خطأ اكتشاف أرخص فين: {e}")
+
+        try:
+            _fs = discover_friendsite(rules, now)
+            if _fs:
+                store_diag["friendsite"]["opened"] = True
+                store_diag["friendsite"]["raw"] += len(_fs)
+                all_raw_items.extend(_fs)
+        except Exception as e:
+            log(f"⚠ خطأ متتبع الاكتشاف الخارجي: {e}")
 
         log(f"📦 إجمالي السلع المستخرجة: {len(all_raw_items):,} سلعة.")
         # V52.18: قياس فقط — كم سلعة تُستخرج من كل مصدر/كلمة بحث، لنعرف هل مصدر التابلت الجديد يصل أصلاً
@@ -5639,7 +5792,7 @@ def main() -> None:
                                   "rejects": dict(d_["reject_reasons"]),
                                   "fetch_fail": dict(FETCH_FAIL.get(sid_, {})),
                                   "backoff_s": round(BOT_BACKOFF.get(sid_, 0), 1)} for sid_, d_ in store_diag.items()},
-                "ark_discovery": dict(ARK_DISC_DIAG), "tg_leads": dict(TG_LEAD_DIAG), "ark_oracle": dict(ARK_ORACLE_DIAG), "watch": dict(WATCH_DIAG), "exp": {"mode": str(rules.get("exp_mode") or ""), "paced": bool(rules.get("exp_paced_applied")), "depth": bool(rules.get("exp_depth_applied")), "req_paced": bool(rules.get("exp_paced_req")), "req_depth": bool(rules.get("exp_depth_req")), "audit": dict(EXP_AUDIT)}, "comp_lookup": dict(COMP_LOOKUP_DIAG), "noon_rating": dict(NOON_RATING_DIAG), "browser": dict(BROWSER_DIAG), "browser_used": _BROWSER.get("which", ""),
+                "ark_discovery": dict(ARK_DISC_DIAG), "tg_leads": dict(TG_LEAD_DIAG), "ark_oracle": dict(ARK_ORACLE_DIAG), "watch": dict(WATCH_DIAG), "exp": {"mode": str(rules.get("exp_mode") or ""), "paced": bool(rules.get("exp_paced_applied")), "depth": bool(rules.get("exp_depth_applied")), "req_paced": bool(rules.get("exp_paced_req")), "req_depth": bool(rules.get("exp_depth_req")), "audit": dict(EXP_AUDIT)}, "comp_lookup": dict(COMP_LOOKUP_DIAG), "friendsite": dict(FRIENDSITE_DIAG), "noon_rating": dict(NOON_RATING_DIAG), "browser": dict(BROWSER_DIAG), "browser_used": _BROWSER.get("which", ""),
                 "lowqta": dict(LQ_DIAG),
                 "by_cat": dict(CAT_DIAG),
                 "kw_raw": dict(KW_RAW),
