@@ -4352,9 +4352,13 @@ def build_dynamic_stores(rules: dict) -> List[dict]:
         ("noon_fash", "https://www.noon.com/egypt-ar/fashion/", "FASH"),
         ("noon_tools", "https://www.noon.com/egypt-ar/tools-and-home-improvement/", "TOOLS")
     ]
-    # V52.43b: الوضع محسوب من عدّاد المسحات مباشرة (بلا حالة محفوظة) عشان التبديل مضمون
+    # V52.45 (توجيه main): دورة من 4 مسحات — خط أساس، تقطير فقط، عمق فقط، خط أساس —
+    # عشان كل تغيير يتقاس لوحده، ويبقى فيه خط أساس في نفس النافذة الزمنية.
     _rc = safe_int(rules.get("run_counter"))
-    _depth = (_rc % 2 == 0)
+    _mode_i = _rc % 4
+    _depth = (_mode_i == 2)
+    _paced_plan = (_mode_i == 1)
+    rules["exp_mode"] = {0: "baseline", 1: "paced", 2: "depth", 3: "baseline"}[_mode_i]
     rules["depth_boost"] = _depth
     _depth_applied = False
     for c_key, base_u, cat_code in noon_cat_bases:
@@ -4918,7 +4922,7 @@ def main() -> None:
         # V52.43: تجربتان متوازيتان بالتبديل بين المسحات (A/B):
         # (1) تقطير أمازون: تسليم طلب كل AMZ_PACE_SECONDS بدل دفعة واحدة.
         # (2) عمق المتاجر الأخرى: صفحات إضافية لنون/كارفور/غيرها.
-        _paced = (safe_int(rules.get("run_counter")) % 2 == 1)
+        _paced = bool(rules.get("exp_mode") == "paced")
         rules["amz_paced"] = _paced
         # (تبديل العمق بيحصل وقت بناء الروابط، فالمسحة دي بتستخدم اللي اتسجل هناك)
         rules["amz_paced_run"] = _paced
@@ -5635,7 +5639,7 @@ def main() -> None:
                                   "rejects": dict(d_["reject_reasons"]),
                                   "fetch_fail": dict(FETCH_FAIL.get(sid_, {})),
                                   "backoff_s": round(BOT_BACKOFF.get(sid_, 0), 1)} for sid_, d_ in store_diag.items()},
-                "ark_discovery": dict(ARK_DISC_DIAG), "tg_leads": dict(TG_LEAD_DIAG), "ark_oracle": dict(ARK_ORACLE_DIAG), "watch": dict(WATCH_DIAG), "exp": {"paced": bool(rules.get("exp_paced_applied")), "depth": bool(rules.get("exp_depth_applied")), "req_paced": bool(rules.get("exp_paced_req")), "req_depth": bool(rules.get("exp_depth_req")), "audit": dict(EXP_AUDIT)}, "comp_lookup": dict(COMP_LOOKUP_DIAG), "noon_rating": dict(NOON_RATING_DIAG), "browser": dict(BROWSER_DIAG), "browser_used": _BROWSER.get("which", ""),
+                "ark_discovery": dict(ARK_DISC_DIAG), "tg_leads": dict(TG_LEAD_DIAG), "ark_oracle": dict(ARK_ORACLE_DIAG), "watch": dict(WATCH_DIAG), "exp": {"mode": str(rules.get("exp_mode") or ""), "paced": bool(rules.get("exp_paced_applied")), "depth": bool(rules.get("exp_depth_applied")), "req_paced": bool(rules.get("exp_paced_req")), "req_depth": bool(rules.get("exp_depth_req")), "audit": dict(EXP_AUDIT)}, "comp_lookup": dict(COMP_LOOKUP_DIAG), "noon_rating": dict(NOON_RATING_DIAG), "browser": dict(BROWSER_DIAG), "browser_used": _BROWSER.get("which", ""),
                 "lowqta": dict(LQ_DIAG),
                 "by_cat": dict(CAT_DIAG),
                 "kw_raw": dict(KW_RAW),
