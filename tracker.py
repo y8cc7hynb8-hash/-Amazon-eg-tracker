@@ -3788,6 +3788,7 @@ def discover_friendsite(rules: dict, now: int) -> List[dict]:
         real = sorted([c for c in cards if c["real_drop"]], key=lambda c: -c["drop_pct"])
         claimed = sorted([c for c in cards if c["claimed_drop"]], key=lambda c: -c["drop_pct"])
         FRIENDSITE_DIAG["real_drop_seen"] += len(real)
+        FRIENDSITE_DIAG["real|" + cat] += len(real)   # V52.59: كم «نزول فعلي» في كل قسم — عشان نعرف مين بيجيب نتيجة
         FRIENDSITE_DIAG["claimed_seen"] += len(claimed)
         picks = (real + claimed)[:FRIENDSITE_MAX_ITEMS * 2]
         checked = 0
@@ -4651,32 +4652,16 @@ def build_dynamic_stores(rules: dict) -> List[dict]:
         ("noon_fash", "https://www.noon.com/egypt-ar/fashion/", "FASH"),
         ("noon_tools", "https://www.noon.com/egypt-ar/tools-and-home-improvement/", "TOOLS")
     ]
-    # V52.45 (توجيه main): دورة من 4 مسحات — خط أساس، تقطير فقط، عمق فقط، خط أساس —
-    # عشان كل تغيير يتقاس لوحده، ويبقى فيه خط أساس في نفس النافذة الزمنية.
-    _rc = safe_int(rules.get("run_counter"))
-    _mode_i = _rc % 4
-    _depth = (_mode_i == 2)
-    _paced_plan = (_mode_i == 1)
-    rules["exp_mode"] = {0: "baseline", 1: "paced", 2: "depth", 3: "baseline"}[_mode_i]
-    rules["depth_boost"] = _depth
-    _depth_applied = False
+    # V52.59 (قرار main 18 ديسمبر): تجربة التقطير/العمق اتوقفت نهائيًا بعد 7 ساعات بلا إشارة قابلة للنسبة.
+    # المسح دايمًا على خط الأساس. حارس EXP_AUDIT بيفضل موجود لأي تجربة مستقبلية.
+    rules["exp_mode"] = "baseline"
+    rules["depth_boost"] = False
+    rules["exp_depth_req"] = False
+    rules["exp_depth_applied"] = False
     for c_key, base_u, cat_code in noon_cat_bases:
         p1, p2 = _next_page_bounded(cursors, c_key, max_page=7)
         noon_urls.append((f"{base_u}?{noon_sort}&limit=50&page={p1}", cat_code, c_key))
         noon_urls.append((f"{base_u}?sort[by]=popularity&sort[dir]=desc&limit=50&page={p2}", cat_code, c_key))
-        if _depth:   # V52.43: تجربة العمق — صفحة إضافية لكل قسم في نون
-            p3 = (p2 % 7) + 1
-            noon_urls.append((f"{base_u}?sort[by]=popularity&sort[dir]=desc&limit=50&page={p3}", cat_code, c_key))
-            _depth_applied = True
-    if _depth:
-        noon_urls += [("https://www.noon.com/egypt-ar/deals/?limit=50&page=3", "GEN", "noon_deals"),
-                      ("https://www.noon.com/egypt-ar/deals/?limit=50&page=4", "GEN", "noon_deals")]
-        _depth_applied = True
-    rules["exp_depth_req"] = _depth
-    rules["exp_depth_applied"] = bool(_depth_applied)
-    if _depth and not _depth_applied:
-        EXP_AUDIT["ERROR_depth_requested_not_applied"] += 1
-        log("🚨 تجربة العمق مطلوبة وما اتنفذتش — لازم تظهر في stats")
 
     p_jm1, p_jm2 = _next_page_bounded(cursors, "store_jumia", max_page=5)
     jumia_urls: List[Tuple[str, str, str]] = [
@@ -5252,33 +5237,12 @@ def main() -> None:
 
         log(f"⚡ جاري مسح {len(tasks)} صفحة عبر {MAX_WORKERS} مسارات...")
 
-        # V52.43: تجربتان متوازيتان بالتبديل بين المسحات (A/B):
-        # (1) تقطير أمازون: تسليم طلب كل AMZ_PACE_SECONDS بدل دفعة واحدة.
-        # (2) عمق المتاجر الأخرى: صفحات إضافية لنون/كارفور/غيرها.
-        _paced = bool(rules.get("exp_mode") == "paced")
-        rules["amz_paced"] = _paced
-        # (تبديل العمق بيحصل وقت بناء الروابط، فالمسحة دي بتستخدم اللي اتسجل هناك)
-        rules["amz_paced_run"] = _paced
-
-        _paced_applied = False
+        # V52.59: التقطير اتشال مع وقف التجربة — كل الطلبات بتتسلم زي خط الأساس بالظبط.
+        rules["amz_paced"] = False
+        rules["exp_paced_req"] = False
+        rules["exp_paced_applied"] = False
         with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
-            if _paced:
-                _amz_t = [t for t in tasks if t[0]["type"] == "amazon"]
-                _oth_t = [t for t in tasks if t[0]["type"] != "amazon"]
-                futures = [executor.submit(_fetch_and_extract_task, t, custom_blocked, custom_bigrams) for t in _oth_t]
-                for _t in _amz_t:
-                    futures.append(executor.submit(_fetch_and_extract_task, _t, custom_blocked, custom_bigrams))
-                    time.sleep(AMZ_PACE_SECONDS)
-                log(f"💧 وضع التقطير: {len(_amz_t)} طلب أمازون موزّعين كل {AMZ_PACE_SECONDS:.0f} ثانية")
-                _paced_applied = len(_amz_t) > 0
-            else:
-                futures = [executor.submit(_fetch_and_extract_task, t, custom_blocked, custom_bigrams) for t in tasks]
-                _paced_applied = False
-            rules["exp_paced_req"] = _paced
-            rules["exp_paced_applied"] = _paced_applied
-            if _paced and not _paced_applied:
-                EXP_AUDIT["ERROR_paced_requested_not_applied"] += 1
-                log("🚨 وضع التقطير مطلوب وما اتنفذش (مفيش طلبات أمازون) — لازم يظهر في stats")
+            futures = [executor.submit(_fetch_and_extract_task, t, custom_blocked, custom_bigrams) for t in tasks]
             for fut in concurrent.futures.as_completed(futures):
                 try:
                     sid, ok, ext_items = fut.result()
