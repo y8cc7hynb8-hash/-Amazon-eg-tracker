@@ -3857,6 +3857,11 @@ AMZ_DAY_KEEP_CATS = ("amz_fash_wf", "amz_perf_wf", "amz_comp_wf", "amz_kit_wf", 
 AMZ_HOUR_DIAG: Counter = Counter()
 
 
+def _cairo_hour() -> int:
+    """الساعة الحالية بتوقيت القاهرة (UTC+2 في ديسمبر). دالة منفصلة عشان تتختبر بسهولة."""
+    return (time.gmtime().tm_hour + 2) % 24
+
+
 def build_model_price_index(history: dict, now: int) -> dict:
     """فهرس مفتاح الموديل → [(متجر, آخر سعر, وقت, لينك)] من قراءات سابقة فقط.
     بيتبني مرة واحدة في أول المسحة قبل ما نسجل أي سعر النهاردة، فسعر السلعة نفسها مايدخلش في وسيطها."""
@@ -4696,6 +4701,24 @@ def build_dynamic_stores(rules: dict) -> List[dict]:
     p_2b1, p_2b2 = _next_page_bounded(cursors, "store_2b", max_page=7)
     p_ran1, p_ran2 = _next_page_bounded(cursors, "store_raneen", max_page=7)
     p_drm1, p_drm2 = _next_page_bounded(cursors, "store_dream", max_page=7)
+
+    # V52.54: وزن الساعات — جوه build_dynamic_stores بعد ما amazon_urls اتبنت بالكامل (V52.53 كان محطوط غلط في main)
+    _hour_cairo = _cairo_hour()
+    _day_mode = AMZ_DAY_HOURS[0] <= _hour_cairo < AMZ_DAY_HOURS[1]
+    _amz_before = len(amazon_urls)
+    if _day_mode:
+        # النهار: أقسام العائد العالي + صفحة عروض واحدة. بدون صفحات ثانية ولا كلمات مفتاحية ولا آيباد.
+        _cat_kept = [u for u in amazon_urls if u[2] in AMZ_DAY_KEEP_CATS]
+        _deal_kept = [u for u in amazon_urls if u[2] == "amz_lightning"][:1]
+        amazon_urls = _cat_kept + _deal_kept
+    rules["amz_hour_mode"] = "day" if _day_mode else "night"
+    AMZ_HOUR_DIAG["day" if _day_mode else "night"] += 1
+    AMZ_HOUR_DIAG["urls_before"] += _amz_before
+    AMZ_HOUR_DIAG["urls_after"] += len(amazon_urls)
+    if _day_mode and len(amazon_urls) >= _amz_before:
+        EXP_AUDIT["ERROR_day_mode_not_applied"] += 1
+        log("🚨 وضع النهار مطلوب وما قللش طلبات أمازون — لازم يظهر في stats")
+    log(f"🕒 وزن الساعات: {rules['amz_hour_mode']} (الساعة {_hour_cairo:02d}) — طلبات أمازون {_amz_before} → {len(amazon_urls)}")
 
     return [
         {"id": "amazon", "name": "أمازون مصر (Amazon)", "domain": "https://www.amazon.eg", "type": "amazon", "max_deals": MAX_DEALS_AMAZON, "urls": amazon_urls},
