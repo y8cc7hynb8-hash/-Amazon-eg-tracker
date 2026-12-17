@@ -5061,11 +5061,13 @@ def main() -> None:
                             comp_prices.append((_cp, "carrefour"))
 
                 # V52.41: لو مفيش دليل منافس من فهرسنا، نسأل كارفور عن نفس الموديل (بميزانية صغيرة لكل مسحة)
+                _from_lookup = False
                 if not comp_prices and it["exact_model"] and safe_int(it["price"]) >= 500 \
                         and item_cat != "GROC" and safe_int(h_stats.get("obs_days_30d")) >= 3:
                     _cp2 = competitor_price_lookup(it, comp_budget)
                     if _cp2 > 0:
                         comp_prices.append((_cp2, "carrefour"))
+                        _from_lookup = True
 
                 if comp_prices:
                     comp_prices.sort(key=lambda x: x[0])
@@ -5091,6 +5093,8 @@ def main() -> None:
                     rating=safe_float(it.get("rating")),
                     reviews=safe_int(it.get("reviews"))
                 )
+                if _from_lookup and is_deal:
+                    COMP_LOOKUP_DIAG["won"] += 1   # V52.41: كم تنبيه ناجح جه تحديدًا من استعلام المنافس المستهدف
 
                 CAT_DIAG[f"{item_cat}|seen"] += 1
                 if str(h_stats.get("history_strength") or "none") in ("strong", "medium") and safe_int(h_stats.get("obs_days_30d")) >= 3:
