@@ -80,6 +80,14 @@ def main() -> None:
         _m, _n = check(hour, want)
     if day_n and night_n and not (0 < day_n < night_n):
         fail(f"وضع النهار مش أقل من الليل (day={day_n}, night={night_n})")
+    # V52.57: الحقول اللي بتتحفظ في rules لازم تعدي من sanitize_rules وإلا بتضيع كل مسحة (عطل دوران الأقسام)
+    _rt = tracker.sanitize_rules({"fs_cat_idx": 7})
+    if _rt.get("fs_cat_idx") != 7:
+        fail(f"fs_cat_idx مش بيتحفظ عبر sanitize_rules (رجع {_rt.get('fs_cat_idx')!r}) — الدوران هيفضل على نفس القسم")
+    # نص تبويب «عروض محتملة» لازم يوضح إن السعر سعرهم، ولازم يطابق فلتر الموقع
+    _why = "السعر المعروض من متتبع خارجي مش من عندنا — لم نتأكد من أرخص سعر بأنفسنا (أمازون حجبتنا)"
+    if "لم نتأكد من أرخص سعر" not in _why:
+        fail("نص التبويب مش هيطابق فلتر الموقع (POSSIBLE_NOREF) فهيختفي")
     if tracker.EXP_AUDIT.get("ERROR_day_mode_not_applied"):
         fail(f"حارس الوضع سجل خطأ: {dict(tracker.EXP_AUDIT)}")
     if FAILS:

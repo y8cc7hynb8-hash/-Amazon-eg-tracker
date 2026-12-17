@@ -483,6 +483,10 @@ def sanitize_rules(raw_rules: Any) -> dict:
     cat_affinity = {str(k): safe_int(v) for k, v in (raw_rules.get("category_affinity") or {}).items() if safe_int(v) != 0}
     store_mod = {str(k): safe_int(v) for k, v in (raw_rules.get("store_discount_modifiers") or {}).items() if -4 <= safe_int(v) <= 15}
     page_cursors = {str(k): safe_int(v, 1) for k, v in (raw_rules.get("page_cursors") or {}).items() if 1 <= safe_int(v, 1) <= 14}
+    # V52.57: مؤشر دوران أقسام المتتبع الخارجي كان بيتحفظ في rules ثم يُسقطه الوايت-ليست هنا،
+    # فكل مسحة كانت ترجع لقسم «beauty» — نفس عطل V52.6 اللي حصل مع ضغط الحجب.
+    _fs_n = len(globals().get("FRIENDSITE_CATS") or []) or 24
+    fs_cat_idx = max(0, safe_int(raw_rules.get("fs_cat_idx"))) % _fs_n
 
     schema_ver = safe_int(raw_rules.get("schema_version"), 0)
     if schema_ver < 41:
@@ -516,6 +520,7 @@ def sanitize_rules(raw_rules: Any) -> dict:
         "category_affinity": cat_affinity,
         "store_discount_modifiers": store_mod,
         "page_cursors": page_cursors,
+        "fs_cat_idx": fs_cat_idx,
         "keyword_scores": kw_scores,
         "model_baselines": model_baselines,
         "stats": {
@@ -3801,7 +3806,8 @@ def discover_friendsite(rules: dict, now: int) -> List[dict]:
                 FRIENDSITE_DIAG["own_price_fail"] += 1
                 if c["real_drop"] and FRIENDSITE_DIAG["tab_added"] < 2:
                     if _add_possible(amz_url, c["title"], "أمازون مصر (Amazon)", ident.get("category", "GEN"),
-                                     c["their_price"], 0, "من متتبع خارجي — ماقدرناش نتأكد من السعر بأنفسنا (أمازون محجوبة)",
+                                     c["their_price"], 0,
+                                     "السعر المعروض من متتبع خارجي مش من عندنا — لم نتأكد من أرخص سعر بأنفسنا (أمازون حجبتنا)",
                                      now=now):
                         FRIENDSITE_DIAG["tab_added"] += 1
                 continue
@@ -5725,6 +5731,8 @@ def main() -> None:
                     sent_variant_in_run.add(vk)
                 store_sent_counts[sid] += 1
                 store_diag[sid]["sent"] += 1
+                if sid == "friendsite":
+                    FRIENDSITE_DIAG["sent"] += 1   # V52.57: نسبة الإرسال للمصدر ده متسجلة صريحة مش مستنتجة
                 cat_sent_limits[item_cat] += 1
                 cat_sent_counter[cat_badge] += 1
                 CAT_DIAG[f"{item_cat}|sent"] += 1
