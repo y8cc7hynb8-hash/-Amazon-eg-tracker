@@ -4721,7 +4721,8 @@ def build_dynamic_stores(rules: dict) -> List[dict]:
     AMZ_HOUR_DIAG["day" if _day_mode else "night"] += 1
     AMZ_HOUR_DIAG["urls_before"] += _amz_before
     AMZ_HOUR_DIAG["urls_after"] += len(amazon_urls)
-    if _day_mode and len(amazon_urls) >= _amz_before:
+    # الحارس ما يزعقش لو مفيش مجال للتقليل أصلًا (ميزانية الضغط خفّضت القائمة لحد سقف وضع النهار)
+    if _day_mode and _amz_before > (len(AMZ_DAY_KEEP_CATS) + 1) and len(amazon_urls) >= _amz_before:
         EXP_AUDIT["ERROR_day_mode_not_applied"] += 1
         log("🚨 وضع النهار مطلوب وما قللش طلبات أمازون — لازم يظهر في stats")
     log(f"🕒 وزن الساعات: {rules['amz_hour_mode']} (الساعة {_hour_cairo:02d}) — طلبات أمازون {_amz_before} → {len(amazon_urls)}")
