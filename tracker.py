@@ -3825,6 +3825,49 @@ def discover_friendsite(rules: dict, now: int) -> List[dict]:
     return out
 
 
+# V52.48 (قرار المستخدم 17 ديسمبر، أول بند في قائمته): وسيط سوق على مستوى الموديل.
+# 64% من الرفض سببه «مفيش إثبات مستقل». فهرسنا فيه أسعار لنفس المفتاح الدقيق من متاجر تانية،
+# فبنبني منها وسيط سوق بدل المتوسط التشغيلي (اللي بيتلوث بسعرنا نفسه). الشروط: هوية دقيقة،
+# متجرين مختلفين على الأقل غير متجرنا، عمر ≤ 14 يوم مع سعر واحد ≤ 3 أيام، ونطاق سعر معقول.
+# ده مرجع تاريخي مش مقارنة حية، فشرطه أصعب: 10% تحت الوسيط مش 7%.
+MODEL_MEDIAN_MAX_AGE = 14 * DAY
+MODEL_MEDIAN_FRESH_AGE = 7 * DAY   # قياس 17 ديسمبر: 7 أيام = نفس عائد 10 أيام، فمفيش داعي نرخي أكتر
+MODEL_MEDIAN_MIN_STORES = 2
+MODEL_MEDIAN_MIN_DROP_PCT = 10
+MODEL_MEDIAN_DIAG: Counter = Counter()
+
+
+def model_market_median(market_index: dict, vk: str, cur: int, my_canon: str, now: int) -> Tuple[int, int, int]:
+    """(وسيط سوق الموديل, عدد المتاجر, عمر أقدم سعر بالأيام). 0 لو الشروط مش مكتملة."""
+    if not vk or cur <= 0 or not isinstance(market_index, dict):
+        return (0, 0, 0)
+    bucket = market_index.get(vk)
+    if not isinstance(bucket, dict):
+        return (0, 0, 0)
+    prices: List[int] = []
+    oldest = now
+    fresh = False
+    for st, rec in bucket.items():
+        if not st or st == my_canon:
+            continue
+        try:
+            p_v, ts_v = safe_int(rec[0]), safe_int(rec[1])
+        except Exception:
+            continue
+        age = now - ts_v
+        if p_v <= 0 or age > MODEL_MEDIAN_MAX_AGE:
+            continue
+        if not (cur * 0.45 <= p_v <= cur * 2.25):
+            continue
+        prices.append(p_v)
+        oldest = min(oldest, ts_v)
+        if age <= MODEL_MEDIAN_FRESH_AGE:
+            fresh = True
+    if len(prices) < MODEL_MEDIAN_MIN_STORES or not fresh:
+        return (0, 0, 0)
+    return (int(statistics.median(prices)), len(prices), max(0, (now - oldest) // DAY))
+
+
 def _comp_query_from_item(it: dict) -> str:
     try:
         vk = str(it.get("variant_key") or "")
@@ -4202,7 +4245,9 @@ def evaluate_deal_strict(
     cat_bonus: int = 0,
     store_disc_mod: int = 0,
     rating: float = 0.0,
-    reviews: int = 0
+    reviews: int = 0,
+    model_market_med: int = 0,
+    model_market_stores: int = 0
 ) -> Tuple[bool, str, int, int, int, str, bool]:
     """
     ترجع: (هل مقبول؟, نوع الصفقة, السعر المرجعي, نسبة التوفير, درجة الثقة, سبب الرفض, هل يحتاج تحقق مباشر؟)
@@ -4259,6 +4304,16 @@ def evaluate_deal_strict(
                 return (True, "هبوط تاريخي صامت موثق", median_30d, drop_pct, c_score, "ok", True)
 
     # 3. أقل من متوسط سعر الموديل في الذاكرة السوقية + تحقق مباشر
+    # V52.48: وسيط سوق الموديل من فهرسنا — مرجع تاريخي بشرط أصعب (10% تحت الوسيط) + تحقق حي قبل الإرسال
+    if (not has_market_proof) and exact_model and model_market_stores >= MODEL_MEDIAN_MIN_STORES \
+            and model_market_med >= cur * 1.11:
+        mm_drop = round((model_market_med - cur) / model_market_med * 100)
+        mm_saving = model_market_med - cur
+        if MODEL_MEDIAN_MIN_DROP_PCT <= mm_drop <= 50 and mm_saving >= min_saving:
+            mm_score = min(90, 58 + min(16, mm_drop) + (6 if has_strong_history else 0) + c_extra)
+            if mm_score >= MIN_CONF_VERIFIED:
+                return (True, "أقل من وسيط سوق الموديل", model_market_med, mm_drop, mm_score, "ok", True)
+
     if exact_model and model_baseline_med >= cur * 1.14:
         drop_pct = round((model_baseline_med - cur) / model_baseline_med * 100)
         saving = model_baseline_med - cur
@@ -5250,6 +5305,12 @@ def main() -> None:
                     lowest_other, comp_store_id = comp_prices[0]
                     diag["cross_matched"] += 1
 
+                # V52.48: مفيش إثبات مباشر؟ جرّب وسيط سوق الموديل من فهرسنا (متجرين+ غير متجرنا)
+                _mm_med, _mm_stores, _mm_age = 0, 0, 0
+                if not comp_prices and it["exact_model"] and v_key:
+                    _mm_med, _mm_stores, _mm_age = model_market_median(market_index, v_key, it["price"], my_canon, now)
+                    MODEL_MEDIAN_DIAG["eligible" if _mm_med else "no_median"] += 1
+
                 is_deal, deal_type, ref_price, saving_pct, conf_score, reason, needs_live = evaluate_deal_strict(
                     cur=it["price"],
                     old=it["old"],
@@ -5260,6 +5321,8 @@ def main() -> None:
                     market_lowest_other=lowest_other,
                     market_comp_store=comp_store_id,
                     model_baseline_med=model_baseline_med,
+                    model_market_med=_mm_med,
+                    model_market_stores=_mm_stores,
                     exact_model=it["exact_model"],
                     has_coupon=bool(it.get("coupon")),
                     has_event_badge=bool(it.get("has_event_badge")),
@@ -5269,6 +5332,8 @@ def main() -> None:
                     rating=safe_float(it.get("rating")),
                     reviews=safe_int(it.get("reviews"))
                 )
+                if is_deal and deal_type == "أقل من وسيط سوق الموديل":
+                    MODEL_MEDIAN_DIAG["won"] += 1
                 if _from_lookup and is_deal:
                     COMP_LOOKUP_DIAG["won"] += 1   # V52.41: كم تنبيه ناجح جه تحديدًا من استعلام المنافس المستهدف
 
@@ -5342,13 +5407,21 @@ def main() -> None:
                 it["history_strength"] = h_stats["history_strength"]
                 it["lowest_other"] = lowest_other
                 it["comp_store_id"] = comp_store_id
+                it["mm_stores"] = _mm_stores
+                it["mm_age"] = _mm_age
                 it["needs_live_verify"] = needs_live
                 it["live_verified"] = False
                 pre_candidates.append(it)
 
         variant_groups: Dict[str, List[dict]] = defaultdict(list)
         for cand in pre_candidates:
-            vk = f"{cand['sid']}|{cand.get('variant_key') or cand['clean_link']}"
+            # V52.48 (فكرة من ملف V42.2، بموافقة main): التجميع على البائع + المفتاح الدقيق مش على مصدر الجلب،
+            # فلو نفس المنتج جه من مصدرين (مسحنا + متتبع صديقه) بيتقيّم مرة واحدة بالأقوى.
+            _seller = str(cand.get("canonical_seller") or cand["sid"] or "")
+            if cand.get("exact_model") and cand.get("variant_key"):
+                vk = f"var|{_seller}|{cand['variant_key']}"
+            else:
+                vk = f"link|{cand['sid']}|{cand.get('clean_link')}"
             variant_groups[vk].append(cand)
 
         deduped_pool: List[dict] = []
@@ -5421,6 +5494,10 @@ def main() -> None:
             elif dtype == "هبوط تاريخي صامت موثق":
                 tag = f"📉 <b>هبوط سعر تاريخي موثق — {htmllib.escape(it['store'])}</b>"
                 ref_txt = f"🏷 وسيط السعر ({obs_d} أيام رصد): {it['ref_price']:,} ج.م (نزل {it['saving_pct']}% — وفر {saving:,} ج.م)"
+            elif dtype == "أقل من وسيط سوق الموديل":
+                tag = f"✅ <b>أقل من وسيط السوق للموديل — {htmllib.escape(it['store'])}</b>"
+                ref_txt = (f"🏷 وسيط سعر نفس الموديل في {safe_int(it.get('mm_stores'))} متاجر خلال آخر {max(1, safe_int(it.get('mm_age')))} يوم: "
+                           f"{it['ref_price']:,} ج.م (أقل بـ {it['saving_pct']}% — وفر {saving:,} ج.م)")
             else:
                 tag = f"✅ <b>أقل من متوسط السوق — {htmllib.escape(it['store'])}</b>"
                 ref_txt = f"🏷 متوسط سعر الموديل بالسوق: {it['ref_price']:,} ج.م (توفير {saving:,} ج.م — {it['saving_pct']}%)"
@@ -5792,7 +5869,7 @@ def main() -> None:
                                   "rejects": dict(d_["reject_reasons"]),
                                   "fetch_fail": dict(FETCH_FAIL.get(sid_, {})),
                                   "backoff_s": round(BOT_BACKOFF.get(sid_, 0), 1)} for sid_, d_ in store_diag.items()},
-                "ark_discovery": dict(ARK_DISC_DIAG), "tg_leads": dict(TG_LEAD_DIAG), "ark_oracle": dict(ARK_ORACLE_DIAG), "watch": dict(WATCH_DIAG), "exp": {"mode": str(rules.get("exp_mode") or ""), "paced": bool(rules.get("exp_paced_applied")), "depth": bool(rules.get("exp_depth_applied")), "req_paced": bool(rules.get("exp_paced_req")), "req_depth": bool(rules.get("exp_depth_req")), "audit": dict(EXP_AUDIT)}, "comp_lookup": dict(COMP_LOOKUP_DIAG), "friendsite": dict(FRIENDSITE_DIAG), "noon_rating": dict(NOON_RATING_DIAG), "browser": dict(BROWSER_DIAG), "browser_used": _BROWSER.get("which", ""),
+                "ark_discovery": dict(ARK_DISC_DIAG), "tg_leads": dict(TG_LEAD_DIAG), "ark_oracle": dict(ARK_ORACLE_DIAG), "watch": dict(WATCH_DIAG), "exp": {"mode": str(rules.get("exp_mode") or ""), "paced": bool(rules.get("exp_paced_applied")), "depth": bool(rules.get("exp_depth_applied")), "req_paced": bool(rules.get("exp_paced_req")), "req_depth": bool(rules.get("exp_depth_req")), "audit": dict(EXP_AUDIT)}, "comp_lookup": dict(COMP_LOOKUP_DIAG), "friendsite": dict(FRIENDSITE_DIAG), "model_median": dict(MODEL_MEDIAN_DIAG), "noon_rating": dict(NOON_RATING_DIAG), "browser": dict(BROWSER_DIAG), "browser_used": _BROWSER.get("which", ""),
                 "lowqta": dict(LQ_DIAG),
                 "by_cat": dict(CAT_DIAG),
                 "kw_raw": dict(KW_RAW),
