@@ -41,6 +41,13 @@ jobs:
           python -m pip install --upgrade pip
           pip install -q requests beautifulsoup4 curl_cffi cloudscraper cryptography
 
+      # V52.55: فحص سلامة قبل أي مسح — بينفّذ بناء قائمة المتاجر فعليًا (نهار وليل) بدون شبكة.
+      # اتضاف بعد عطل 17 ديسمبر: تعديل اتكتب في الدالة الغلط فقرأ متغير قبل تعريفه، وpy_compile ما بيكشفهوش.
+      - name: Sanity check before scanning
+        run: |
+          python -m py_compile tracker.py
+          python tools/smoke_storelist.py
+
       # V52.13: 8 فحوصات في الحلقة بدل 10 — الفحص الواحد صار 36-45 دقيقة بعد نمو عدد السلع (2000-2600)،
       # فعشر فحوصات ≈ 400 دقيقة تتجاوز مهلة الوظيفة 345 دقيقة فتُقتل الحلقة عند السقف قبل أن تُكمل وتُسلسل.
       # ثمانية فحوصات ≈ 320 دقيقة تدخل داخل المهلة. الإيقاع (فحص كل ~40 دقيقة) ومعدل الطلبات لم يتغيرا.
