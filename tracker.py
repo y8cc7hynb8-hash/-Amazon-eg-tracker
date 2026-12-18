@@ -3756,6 +3756,7 @@ FRIENDSITE_MAX_ITEMS = 4        # كام منتج نجيب سعره بأنفسن
 FRIENDSITE_BUDGET_S = 45.0      # سقف وقت المصدر في المسحة
 FRIENDSITE_UA = "MozillaFreeDealsBot/1.0 (+price tracker; plain request, no impersonation)"
 FRIENDSITE_DIAG: Counter = Counter()
+FRIENDSITE_OK = [False]   # V52.62: هل المصدر رد في المسحة دي (مستقل عن عدد المرشحين)
 
 _FS_CARD = re.compile(r'<a class="pc" href="(/amazontrack/p/([A-Z0-9]{10})/[^"]*)">(.*?)</a>', re.S)
 _FS_T = re.compile(r'<div class="t"[^>]*>(.*?)</div>', re.S)
@@ -3818,6 +3819,7 @@ def discover_friendsite(rules: dict, now: int) -> List[dict]:
             FRIENDSITE_DIAG["req_ok" if _r.status_code == 200 else f"req_http_{_r.status_code}"] += 1
             if _r.status_code == 200:
                 page = _r.text or ""
+                FRIENDSITE_OK[0] = True   # V52.62: المصدر رد فعلًا — ده نجاح حتى لو مالقاش مرشحين
         except Exception as e:
             FRIENDSITE_DIAG["req_err"] += 1
             log(f"⚠ المتتبع الخارجي: فشل الطلب ({type(e).__name__})")
@@ -3909,6 +3911,43 @@ AMZ_HOUR_DIAG: Counter = Counter()
 
 
 IMPACT_WINDOW_SCANS = int(os.environ.get("IMPACT_WINDOW_SCANS", 12))
+
+
+def run_discovery_sources(stores: list, store_diag: dict, all_raw_items: list, rules: dict, now: int,
+                          custom_blocked: Set[str], custom_bigrams: Set[str],
+                          ark_items_fn=None, ark_search_fn=None, friendsite_fn=None) -> None:
+    """V52.62: تشغيل مصادر الاكتشاف من مكان واحد.
+    - المصدر الموقوف مؤقتًا مش موجود في stores، فمابننداهش خالص (كان بيتنده قبل كده حتى وهو موقوف).
+    - «opened» معناها إن المصدر رد فعلًا، مش إنه طلّع منتجات — عشان صفر مرشحين ما يتحسبش فشل."""
+    active = {str(s.get("id")) for s in (stores or []) if isinstance(s, dict)}
+    if "arkdisc" in active:
+        _items_fn = ark_items_fn or discover_arkhasfeen_items
+        _search_fn = ark_search_fn or discover_arkhasfeen_search
+        try:
+            _disc = _items_fn(custom_blocked, custom_bigrams) or []
+            try:
+                _known = {d_["link"].split("?")[0].rstrip("/").lower() for d_ in _disc}
+                _disc.extend(_search_fn(safe_int(rules.get("run_counter")), _known, custom_blocked) or [])
+            except Exception as e:
+                log(f"⚠ خطأ بحث أرخص فين المتنوع: {e}")
+            if safe_int(ARK_DISC_DIAG.get("deals_fetch_ok")) or safe_int(ARK_DISC_DIAG.get("s_queries")):
+                store_diag["arkdisc"]["opened"] = True
+            if _disc:
+                store_diag["arkdisc"]["raw"] += len(_disc)
+                all_raw_items.extend(_disc)
+        except Exception as e:
+            log(f"⚠ خطأ اكتشاف أرخص فين: {e}")
+    if "friendsite" in active:
+        _fs_fn = friendsite_fn or discover_friendsite
+        try:
+            _fs = _fs_fn(rules, now) or []
+            if FRIENDSITE_OK[0]:
+                store_diag["friendsite"]["opened"] = True
+            if _fs:
+                store_diag["friendsite"]["raw"] += len(_fs)
+                all_raw_items.extend(_fs)
+        except Exception as e:
+            log(f"⚠ خطأ متتبع الاكتشاف الخارجي: {e}")
 
 
 def filter_active_stores(stores: list, blocked_stores: dict, now: int) -> list:
@@ -5348,28 +5387,8 @@ def main() -> None:
                 except Exception as e:
                     log(f"⚠ خطأ فرعي: {e}")
 
-        try:
-            _disc = discover_arkhasfeen_items(custom_blocked, custom_bigrams)
-            try:
-                _known = {d_["link"].split("?")[0].rstrip("/").lower() for d_ in _disc}
-                _disc.extend(discover_arkhasfeen_search(safe_int(rules.get("run_counter")), _known, custom_blocked))
-            except Exception as e:
-                log(f"⚠ خطأ بحث أرخص فين المتنوع: {e}")
-            if _disc:
-                store_diag["arkdisc"]["opened"] = True
-                store_diag["arkdisc"]["raw"] += len(_disc)
-                all_raw_items.extend(_disc)
-        except Exception as e:
-            log(f"⚠ خطأ اكتشاف أرخص فين: {e}")
-
-        try:
-            _fs = discover_friendsite(rules, now)
-            if _fs:
-                store_diag["friendsite"]["opened"] = True
-                store_diag["friendsite"]["raw"] += len(_fs)
-                all_raw_items.extend(_fs)
-        except Exception as e:
-            log(f"⚠ خطأ متتبع الاكتشاف الخارجي: {e}")
+        # V52.62: مصادر الاكتشاف من مكان واحد — بتحترم الإيقاف المؤقت ومابتعدّش الرد الفاضي فشل
+        run_discovery_sources(stores, store_diag, all_raw_items, rules, now, custom_blocked, custom_bigrams)
 
         log(f"📦 إجمالي السلع المستخرجة: {len(all_raw_items):,} سلعة.")
         # V52.18: قياس فقط — كم سلعة تُستخرج من كل مصدر/كلمة بحث، لنعرف هل مصدر التابلت الجديد يصل أصلاً
