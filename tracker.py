@@ -487,6 +487,26 @@ def sanitize_rules(raw_rules: Any) -> dict:
     # فكل مسحة كانت ترجع لقسم «beauty» — نفس عطل V52.6 اللي حصل مع ضغط الحجب.
     _fs_n = len(globals().get("FRIENDSITE_CATS") or []) or 24
     fs_cat_idx = max(0, safe_int(raw_rules.get("fs_cat_idx"))) % _fs_n
+    # V52.60 (فحص الذهاب والعودة اللي main طلبه): كل مفتاح بيكتبه البوت في rules لازم يرجع من هنا.
+    # اللي كان ناقص كان بيضيع كل مسحة: daily_report_date (تقرير اليوم اتبعت مرتين ليلة 18/17)،
+    # store_fail_counts (إيقاف المتجر بعد 5 فشولات عمره ما اشتغل)، tg_leads_seen، تقييمات نون، وحساب ميزانية أمازون.
+    _drd = str(raw_rules.get("daily_report_date") or "")
+    daily_report_date = _drd if re.match(r"^\d{4}-\d{2}-\d{2}$", _drd) else ""
+    store_fail_counts = {str(k): min(100, max(0, safe_int(v))) for k, v in (raw_rules.get("store_fail_counts") or {}).items() if safe_int(v) >= 0}
+    tg_leads_seen = [str(x) for x in (raw_rules.get("tg_leads_seen") or []) if isinstance(x, (str, int))][-400:]
+    noon_ratings = {}
+    for k, v in (raw_rules.get("noon_ratings") or {}).items():
+        if isinstance(v, list) and len(v) >= 2 and safe_float(v[0]) > 0:
+            noon_ratings[str(k)] = [round(safe_float(v[0]), 1), safe_int(v[1])]
+    _br_raw = raw_rules.get("noon_rating_breaker")
+    noon_rating_breaker = ({"until": safe_int(_br_raw.get("until")), "fails": safe_int(_br_raw.get("fails"))}
+                           if isinstance(_br_raw, dict) else None)
+    _abl = raw_rules.get("amz_budget_last")
+    amz_budget_last = ({"blocked": safe_int(_abl.get("blocked")), "ok_pages": safe_int(_abl.get("ok_pages")),
+                        "tier": str(_abl.get("tier") or "normal")} if isinstance(_abl, dict) else {})
+    impact = {str(k): {"scans": safe_int((v or {}).get("scans")), "effect": safe_int((v or {}).get("effect")),
+                       "warned": safe_int((v or {}).get("warned"))}
+              for k, v in (raw_rules.get("impact") or {}).items() if isinstance(v, dict)}
 
     schema_ver = safe_int(raw_rules.get("schema_version"), 0)
     if schema_ver < 41:
@@ -521,6 +541,22 @@ def sanitize_rules(raw_rules: Any) -> dict:
         "store_discount_modifiers": store_mod,
         "page_cursors": page_cursors,
         "fs_cat_idx": fs_cat_idx,
+        "daily_report_date": daily_report_date,
+        "store_fail_counts": store_fail_counts,
+        "tg_leads_seen": tg_leads_seen,
+        "noon_ratings": noon_ratings,
+        "noon_rating_breaker": noon_rating_breaker,
+        "amz_budget_last": amz_budget_last,
+        "impact": impact,
+        # تشخيصات بتتكتب كل مسحة — بنحفظها كمان عشان فحص الذهاب والعودة يبقى بلا استثناءات
+        "exp_mode": str(raw_rules.get("exp_mode") or "baseline"),
+        "exp_paced_req": bool(raw_rules.get("exp_paced_req")),
+        "exp_paced_applied": bool(raw_rules.get("exp_paced_applied")),
+        "exp_depth_req": bool(raw_rules.get("exp_depth_req")),
+        "exp_depth_applied": bool(raw_rules.get("exp_depth_applied")),
+        "depth_boost": bool(raw_rules.get("depth_boost")),
+        "amz_paced": bool(raw_rules.get("amz_paced")),
+        "amz_hour_mode": str(raw_rules.get("amz_hour_mode") or ""),
         "keyword_scores": kw_scores,
         "model_baselines": model_baselines,
         "stats": {
@@ -3864,6 +3900,25 @@ AMZ_DAY_KEEP_CATS = ("amz_fash_wf", "amz_perf_wf", "amz_comp_wf", "amz_kit_wf", 
 AMZ_HOUR_DIAG: Counter = Counter()
 
 
+IMPACT_WINDOW_SCANS = int(os.environ.get("IMPACT_WINDOW_SCANS", 12))
+
+
+def _impact_note(rules: dict, name: str, effect: int, window: int = 0) -> dict:
+    """V52.60 (طلب main): أي مصدر/ميزة بتشحن بعدّاد لأثرها. لو الأثر فضل صفر لعدد مسحات معلوم،
+    بنرفع تحذير واضح في stats واللوج بدل ما تفضل شغالة وبتاخد وقت من غير نتيجة."""
+    win = window or IMPACT_WINDOW_SCANS
+    imp = rules.setdefault("impact", {})
+    rec = imp.get(name) if isinstance(imp.get(name), dict) else {"scans": 0, "effect": 0, "warned": 0}
+    rec["scans"] = safe_int(rec.get("scans")) + 1
+    rec["effect"] = safe_int(rec.get("effect")) + max(0, safe_int(effect))
+    if rec["scans"] >= win and rec["effect"] == 0 and not safe_int(rec.get("warned")):
+        rec["warned"] = 1
+        EXP_AUDIT[f"WARN_zero_effect_{name}"] += 1
+        log(f"⚠ صفر أثر: {name} اشتغل {rec['scans']} مسحة بدون أي نتيجة — راجعه أو شيله")
+    imp[name] = rec
+    return rec
+
+
 def _cairo_hour() -> int:
     """الساعة الحالية بتوقيت القاهرة (UTC+2 في ديسمبر). دالة منفصلة عشان تتختبر بسهولة."""
     return (time.gmtime().tm_hour + 2) % 24
@@ -5269,6 +5324,10 @@ def main() -> None:
 
         try:
             _fs = discover_friendsite(rules, now)
+            try:
+                _impact_note(rules, "friendsite", len(_fs) + safe_int(FRIENDSITE_DIAG.get("sent")))
+            except Exception:
+                pass
             if _fs:
                 store_diag["friendsite"]["opened"] = True
                 store_diag["friendsite"]["raw"] += len(_fs)
@@ -5982,7 +6041,7 @@ def main() -> None:
                                   "rejects": dict(d_["reject_reasons"]),
                                   "fetch_fail": dict(FETCH_FAIL.get(sid_, {})),
                                   "backoff_s": round(BOT_BACKOFF.get(sid_, 0), 1)} for sid_, d_ in store_diag.items()},
-                "ark_discovery": dict(ARK_DISC_DIAG), "tg_leads": dict(TG_LEAD_DIAG), "ark_oracle": dict(ARK_ORACLE_DIAG), "watch": dict(WATCH_DIAG), "exp": {"mode": str(rules.get("exp_mode") or ""), "paced": bool(rules.get("exp_paced_applied")), "depth": bool(rules.get("exp_depth_applied")), "req_paced": bool(rules.get("exp_paced_req")), "req_depth": bool(rules.get("exp_depth_req")), "audit": dict(EXP_AUDIT)}, "comp_lookup": dict(COMP_LOOKUP_DIAG), "friendsite": dict(FRIENDSITE_DIAG), "model_median": dict(MODEL_MEDIAN_DIAG), "amz_pages": dict(AMZ_PAGE_DIAG), "amz_hours": dict(AMZ_HOUR_DIAG), "noon_rating": dict(NOON_RATING_DIAG), "browser": dict(BROWSER_DIAG), "browser_used": _BROWSER.get("which", ""),
+                "ark_discovery": dict(ARK_DISC_DIAG), "tg_leads": dict(TG_LEAD_DIAG), "ark_oracle": dict(ARK_ORACLE_DIAG), "watch": dict(WATCH_DIAG), "exp": {"mode": str(rules.get("exp_mode") or ""), "paced": bool(rules.get("exp_paced_applied")), "depth": bool(rules.get("exp_depth_applied")), "req_paced": bool(rules.get("exp_paced_req")), "req_depth": bool(rules.get("exp_depth_req")), "audit": dict(EXP_AUDIT)}, "comp_lookup": dict(COMP_LOOKUP_DIAG), "friendsite": dict(FRIENDSITE_DIAG), "model_median": dict(MODEL_MEDIAN_DIAG), "amz_pages": dict(AMZ_PAGE_DIAG), "amz_hours": dict(AMZ_HOUR_DIAG), "impact": dict(rules.get("impact") or {}), "noon_rating": dict(NOON_RATING_DIAG), "browser": dict(BROWSER_DIAG), "browser_used": _BROWSER.get("which", ""),
                 "lowqta": dict(LQ_DIAG),
                 "by_cat": dict(CAT_DIAG),
                 "kw_raw": dict(KW_RAW),
