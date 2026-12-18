@@ -81,7 +81,7 @@ def check_roundtrip() -> None:
         "daily_report_date": "2026-12-18", "store_fail_counts": {"2b": 4},
         "tg_leads_seen": ["a1", "a2"], "noon_ratings": {"SKU1": [4.6, 120]},
         "noon_rating_breaker": {"until": 99, "fails": 2}, "amz_budget_last": {"blocked": 7, "ok_pages": 3, "tier": "low"},
-        "impact": {"friendsite": {"scans": 4, "effect": 9, "warned": 0}},
+        "impact": {"friendsite": {"win": [[1700000000, 2, 3]], "scans": 1, "checked": 2, "sent": 3, "warned": 0}},
     }
     rt = tracker.sanitize_rules(dict(probe))
     for k, v in probe.items():
@@ -90,23 +90,67 @@ def check_roundtrip() -> None:
 
 
 def check_impact() -> None:
-    """V52.60: الميزة اللي أثرها صفر لعدد مسحات لازم ترفع تحذير."""
+    """V52.61: الأثر على نافذة متحركة، وعددين منفصلين (مؤكد عندنا / مُرسل)."""
+    # (أ) 12 مسحة صفر → تحذير
     rules: dict = {}
-    for _ in range(3):
-        tracker._impact_note(rules, "probe_zero", 0, window=3)
+    for _ in range(12):
+        tracker._impact_note(rules, "probe_zero", 0, 0, window=12)
     rec = rules["impact"]["probe_zero"]
     if not rec.get("warned"):
-        fail("حد أدنى للأثر: صفر أثر 3 مسحات وما رفعش تحذير")
+        fail("حد أدنى للأثر: 12 مسحة صفر وما رفعش تحذير")
     if not tracker.EXP_AUDIT.get("WARN_zero_effect_probe_zero"):
         fail("حد أدنى للأثر: التحذير مش ظاهر في EXP_AUDIT/stats")
+    # (ب) العطل اللي main لقاه: تراكمي => بعد أول نجاح عمره ما يحذّر. لازم النافذة تنسى النجاح القديم.
     rules2: dict = {}
-    for _ in range(3):
-        tracker._impact_note(rules2, "probe_ok", 2, window=3)
-    if rules2["impact"]["probe_ok"].get("warned"):
-        fail("حد أدنى للأثر: رفع تحذير رغم إن فيه أثر")
-    # والحفظ لازم يعدي من sanitize (وإلا العدّاد بيبدأ من الصفر كل مسحة)
-    if tracker.sanitize_rules(dict(rules)).get("impact", {}).get("probe_zero", {}).get("warned") != 1:
+    tracker._impact_note(rules2, "probe_roll", 3, 0, window=12)   # نجاح واحد في الأول
+    for _ in range(12):
+        tracker._impact_note(rules2, "probe_roll", 0, 0, window=12)
+    if not rules2["impact"]["probe_roll"].get("warned"):
+        fail("حد أدنى للأثر: نافذة متحركة فاشلة — نجاح قديم منع التحذير بعد 12 مسحة صفر (ده بالظبط العطل التراكمي)")
+    # (ج) رجوع الأثر يرفع التحذير
+    tracker._impact_note(rules2, "probe_roll", 2, 0, window=12)
+    if rules2["impact"]["probe_roll"].get("warned"):
+        fail("حد أدنى للأثر: التحذير فضل شغال بعد ما الأثر رجع")
+    # (د) العددين منفصلين
+    rec3 = rules2["impact"]["probe_roll"]
+    if rec3.get("checked") == rec3.get("sent"):
+        fail(f"حد أدنى للأثر: العددين مش منفصلين {rec3}")
+    # (هـ) الحفظ عبر sanitize
+    kept = tracker.sanitize_rules(dict(rules2)).get("impact", {}).get("probe_roll") or {}
+    if not kept.get("win"):
         fail("عدّاد الأثر مش بيتحفظ عبر sanitize_rules")
+
+
+def check_cooldown() -> None:
+    """V52.61: 5 فشولات → إيقاف، والفشل بعد انتهاء المدة يعيد التسليح، والنجاح ينضّف."""
+    now = 1_800_000_000
+    store = {"id": "probe_store", "name": "متجر تجربة"}
+    disc = {"id": "friendsite", "name": "مصدر اكتشاف"}
+    fc: dict = {}
+    bs: dict = {}
+    diag = {"probe_store": {"opened": False, "unique": 0}, "friendsite": {"opened": True, "unique": 0}}
+    for _ in range(5):
+        tracker.apply_store_cooldown([store, disc], diag, fc, bs, now)
+    if bs.get("probe_store") != now + tracker.STORE_COOLDOWN:
+        fail(f"الإيقاف مش اتسلّح بعد 5 فشولات (blocked={bs.get('probe_store')})")
+    if "friendsite" in bs:
+        fail("مصدر اكتشاف اترد عليه واتوقف بسبب صفر مرشحين — المفروض ما يتحسبش فشل")
+    # الفلتر بيستبعده لحد انتهاء المدة
+    if tracker.filter_active_stores([store, disc], bs, now + 10):
+        pass
+    if any(st["id"] == "probe_store" for st in tracker.filter_active_stores([store, disc], bs, now + 10)):
+        fail("المتجر الموقوف لسه بيمسح قبل انتهاء المدة")
+    if not any(st["id"] == "probe_store" for st in tracker.filter_active_stores([store, disc], bs, now + tracker.STORE_COOLDOWN + 1)):
+        fail("المتجر ما رجعش بعد انتهاء المدة")
+    # فشل بعد انتهاء المدة لازم يعيد التسليح (العطل القديم: `sid not in blocked_stores` كان بيمنعه)
+    later = now + tracker.STORE_COOLDOWN + 60
+    tracker.apply_store_cooldown([store], {"probe_store": {"opened": False, "unique": 0}}, fc, bs, later)
+    if bs.get("probe_store") != later + tracker.STORE_COOLDOWN:
+        fail(f"الإيقاف ما اتعادش تسليحه بعد رجوع فاشل (blocked={bs.get('probe_store')}, متوقع {later + tracker.STORE_COOLDOWN})")
+    # نجاح يمسح العدّاد والإيقاف
+    tracker.apply_store_cooldown([store], {"probe_store": {"opened": True, "unique": 7}}, fc, bs, later + 5)
+    if bs.get("probe_store") or fc.get("probe_store"):
+        fail(f"النجاح ما نضّفش العدّاد/الإيقاف (fc={fc.get('probe_store')}, bs={bs.get('probe_store')})")
 
 
 def self_test() -> None:
@@ -134,18 +178,52 @@ def self_test() -> None:
             del FAILS[before:]
         finally:
             tracker.sanitize_rules = real_san
-        # اختبار سلبي لحد أدنى للأثر: نعطّل التحذير ونتأكد إن الفحص بيفشل
+        # اختبار سلبي للأثر: نرجّع السلوك التراكمي القديم (اللي main لقاه) ولازم الفحص يفشل
         real_note = tracker._impact_note
+        def _cumulative(rules, name, checked, sent, window=0):
+            imp = rules.setdefault("impact", {})
+            rec = imp.get(name) or {"scans": 0, "effect": 0, "warned": 0}
+            rec["scans"] = rec["scans"] + 1
+            rec["effect"] = rec["effect"] + checked + sent
+            if rec["scans"] >= 12 and rec["effect"] == 0:
+                rec["warned"] = 1
+            imp[name] = rec
+            return rec
         try:
-            tracker._impact_note = lambda rules, name, effect, window=0: rules.setdefault("impact", {}).setdefault(name, {"scans": 1, "effect": 0, "warned": 0})
+            tracker._impact_note = _cumulative
             before = len(FAILS)
+            print("SMOKE SELFTEST START — فحص الأثر لازم يفشل على العدّاد التراكمي القديم")
             check_impact()
             if len(FAILS) == before:
-                print("SMOKE FAIL: فحص الأثر ما التقطش تعطيل التحذير — الفحص أعمى")
+                print("SMOKE FAIL: فحص الأثر ما التقطش العدّاد التراكمي — الفحص أعمى")
                 sys.exit(1)
             del FAILS[before:]
         finally:
             tracker._impact_note = real_note
+        # اختبار سلبي للإيقاف: نرجّع شرط التسليح القديم (ما بيعيدش التسليح) ولازم الفحص يفشل
+        real_apply = tracker.apply_store_cooldown
+        def _old_apply(stores, store_diag, fail_counts, blocked_stores, now):
+            for st in stores:
+                sid_f = str(st.get("id") or "")
+                d_f = store_diag.get(sid_f) or {}
+                if d_f.get("opened") and d_f.get("unique"):
+                    fail_counts[sid_f] = 0
+                    blocked_stores.pop(sid_f, None)
+                else:
+                    fail_counts[sid_f] = fail_counts.get(sid_f, 0) + 1
+                    if fail_counts[sid_f] >= 5 and sid_f not in blocked_stores:
+                        blocked_stores[sid_f] = now + tracker.STORE_COOLDOWN
+        try:
+            tracker.apply_store_cooldown = _old_apply
+            before = len(FAILS)
+            print("SMOKE SELFTEST START — فحص الإيقاف لازم يفشل على المنطق القديم")
+            check_cooldown()
+            if len(FAILS) == before:
+                print("SMOKE FAIL: فحص الإيقاف ما التقطش المنطق القديم — الفحص أعمى")
+                sys.exit(1)
+            del FAILS[before:]
+        finally:
+            tracker.apply_store_cooldown = real_apply
         print("SMOKE SELFTEST OK — الفحص بيفشل لما الكود يتكسر")
     finally:
         tracker.build_dynamic_stores = real
@@ -168,6 +246,7 @@ def main() -> None:
         fail("نص التبويب مش هيطابق فلتر الموقع (POSSIBLE_NOREF) فهيختفي")
     check_roundtrip()
     check_impact()
+    check_cooldown()
     if tracker.EXP_AUDIT.get("ERROR_day_mode_not_applied"):
         fail(f"حارس الوضع سجل خطأ: {dict(tracker.EXP_AUDIT)}")
     if FAILS:

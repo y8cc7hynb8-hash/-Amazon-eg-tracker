@@ -135,6 +135,8 @@ LEGACY_TTL_DAYS = 3
 PROOF_MAX_AGE = 2 * DAY  # سجل السوق الأقدم من 48 ساعة لا يصلح دليلاً بدون تحقق حي
 STRICT_MATCH_CATS = {"MOB", "LAP", "TV", "APPL"}  # مطابقة صارمة بالموديل فقط
 STORE_COOLDOWN = 6 * 3600  # إيقاف مؤقت لمتجر محجوب 6 ساعات
+STORE_FAIL_THRESHOLD = 5   # V52.61: عدد الجولات الفاشلة المتتالية قبل الإيقاف المؤقت
+DISCOVERY_SIDS = {"arkdisc", "friendsite"}   # مصادر اكتشاف: نجاحها = إن المصدر رد، مش إنه طلّع منتج
 
 UA_LIST = [
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
@@ -504,9 +506,15 @@ def sanitize_rules(raw_rules: Any) -> dict:
     _abl = raw_rules.get("amz_budget_last")
     amz_budget_last = ({"blocked": safe_int(_abl.get("blocked")), "ok_pages": safe_int(_abl.get("ok_pages")),
                         "tier": str(_abl.get("tier") or "normal")} if isinstance(_abl, dict) else {})
-    impact = {str(k): {"scans": safe_int((v or {}).get("scans")), "effect": safe_int((v or {}).get("effect")),
-                       "warned": safe_int((v or {}).get("warned"))}
-              for k, v in (raw_rules.get("impact") or {}).items() if isinstance(v, dict)}
+    impact = {}
+    for k, v in (raw_rules.get("impact") or {}).items():
+        if not isinstance(v, dict):
+            continue
+        _rows = [[safe_int(r[0]), safe_int(r[1]), safe_int(r[2])] for r in (v.get("win") or [])
+                 if isinstance(r, list) and len(r) >= 3][-IMPACT_WINDOW_SCANS:]
+        impact[str(k)] = {"win": _rows, "scans": len(_rows),
+                          "checked": sum(r[1] for r in _rows), "sent": sum(r[2] for r in _rows),
+                          "warned": safe_int(v.get("warned"))}
 
     schema_ver = safe_int(raw_rules.get("schema_version"), 0)
     if schema_ver < 41:
@@ -3903,20 +3911,58 @@ AMZ_HOUR_DIAG: Counter = Counter()
 IMPACT_WINDOW_SCANS = int(os.environ.get("IMPACT_WINDOW_SCANS", 12))
 
 
-def _impact_note(rules: dict, name: str, effect: int, window: int = 0) -> dict:
-    """V52.60 (طلب main): أي مصدر/ميزة بتشحن بعدّاد لأثرها. لو الأثر فضل صفر لعدد مسحات معلوم،
-    بنرفع تحذير واضح في stats واللوج بدل ما تفضل شغالة وبتاخد وقت من غير نتيجة."""
+def filter_active_stores(stores: list, blocked_stores: dict, now: int) -> list:
+    """V52.61: استبعاد المتاجر الموقوفة مؤقتًا — دالة منفصلة عشان تتختبر بلا شبكة."""
+    active: list = []
+    for st in stores:
+        b_until = safe_int(blocked_stores.get(st.get("id"), 0))
+        if b_until > now:
+            log(f"⏸ {st.get('name', st.get('id'))}: موقوف مؤقتاً (حجب متكرر) لمدة {(b_until - now) // 3600} ساعة متبقية")
+            continue
+        active.append(st)
+    return active
+
+
+def apply_store_cooldown(stores: list, store_diag: dict, fail_counts: dict, blocked_stores: dict, now: int) -> None:
+    """V52.61: إيقاف المتجر بعد 5 جولات فاشلة.
+    - النجاح بيصفّر العدّاد ويشيل أي إيقاف.
+    - الفشل بيزوّد العدّاد، وبيتسلّح إيقاف جديد لو العدّاد وصل الحد و**الإيقاف القديم انتهى** (كان قبل كده ما بيتسلّحش تاني أبدًا).
+    - مصادر الاكتشاف (أرخص فين / المتتبع) نجاحها = إن المصدر رد، لأن صفر مرشحين نتيجة طبيعية مش فشل متجر."""
+    for st in stores:
+        sid_f = str(st.get("id") or "")
+        if not sid_f:
+            continue
+        d_f = store_diag.get(sid_f) or {}
+        ok = bool(d_f.get("opened")) and (sid_f in DISCOVERY_SIDS or safe_int(d_f.get("unique")) > 0)
+        if ok:
+            fail_counts[sid_f] = 0
+            blocked_stores.pop(sid_f, None)
+            continue
+        fail_counts[sid_f] = safe_int(fail_counts.get(sid_f)) + 1
+        _until = safe_int(blocked_stores.get(sid_f))
+        if fail_counts[sid_f] >= STORE_FAIL_THRESHOLD and _until <= now:
+            blocked_stores[sid_f] = now + STORE_COOLDOWN
+            log(f"🚫 {st.get('name', sid_f)}: فشل {fail_counts[sid_f]} جولات متتالية — إيقاف مؤقت {STORE_COOLDOWN // 3600} ساعات")
+
+
+def _impact_note(rules: dict, name: str, checked: int, sent: int, window: int = 0) -> dict:
+    """V52.61 (بعد مراجعة main): الأثر بيتقاس على **نافذة متحركة** مش تراكمي، وبعددين منفصلين:
+    checked = مرشحين اتأكد سعرهم من عندنا إحنا، sent = تنبيهات اتبعتت من المصدر.
+    التحذير بيطلع لما آخر N مسحة كلهم صفر — مش لما الإجمالي التراكمي صفر (اللي كان بيخلي التحذير مستحيل بعد أول نجاح)."""
     win = window or IMPACT_WINDOW_SCANS
     imp = rules.setdefault("impact", {})
-    rec = imp.get(name) if isinstance(imp.get(name), dict) else {"scans": 0, "effect": 0, "warned": 0}
-    rec["scans"] = safe_int(rec.get("scans")) + 1
-    rec["effect"] = safe_int(rec.get("effect")) + max(0, safe_int(effect))
-    if rec["scans"] >= win and rec["effect"] == 0 and not safe_int(rec.get("warned")):
-        rec["warned"] = 1
+    prev = imp.get(name) if isinstance(imp.get(name), dict) else {}
+    rows = [r for r in (prev.get("win") or []) if isinstance(r, list) and len(r) >= 3]
+    rows.append([int(time.time()), max(0, safe_int(checked)), max(0, safe_int(sent))])
+    rows = rows[-win:]
+    tot_c = sum(safe_int(r[1]) for r in rows)
+    tot_s = sum(safe_int(r[2]) for r in rows)
+    warned = 1 if (len(rows) >= win and tot_c == 0 and tot_s == 0) else 0
+    if warned and not safe_int(prev.get("warned")):
         EXP_AUDIT[f"WARN_zero_effect_{name}"] += 1
-        log(f"⚠ صفر أثر: {name} اشتغل {rec['scans']} مسحة بدون أي نتيجة — راجعه أو شيله")
-    imp[name] = rec
-    return rec
+        log(f"⚠ صفر أثر: {name} آخر {len(rows)} مسحة بدون أي مرشح مؤكد ولا إرسال — راجعه أو شيله")
+    imp[name] = {"win": rows, "scans": len(rows), "checked": tot_c, "sent": tot_s, "warned": warned}
+    return imp[name]
 
 
 def _cairo_hour() -> int:
@@ -5253,14 +5299,6 @@ def main() -> None:
                     sent_by_variant[vk] = p_sent
 
         stores = build_dynamic_stores(rules)
-        active_stores: List[dict] = []
-        for st in stores:
-            b_until = blocked_stores.get(st["id"], 0)
-            if b_until > now:
-                log(f"⏸ {st['name']}: موقوف مؤقتاً (حجب متكرر) لمدة {(b_until - now) // 3600} ساعة متبقية")
-                continue
-            active_stores.append(st)
-        stores = active_stores
         # V52.52: صفحات أقسام (PLP) مسموحة في robots، بتدور كل مسحة — بدل البحث الممنوع
         _carr_rot = safe_int(rules.get("run_counter")) * CARR_PLP_PER_SCAN
         _carr_cats = [CARR_PLP_CATS[(_carr_rot + _i) % len(CARR_PLP_CATS)] for _i in range(min(CARR_PLP_PER_SCAN, len(CARR_PLP_CATS)))]
@@ -5272,6 +5310,8 @@ def main() -> None:
         if FRIENDSITE_ENABLED:
             stores.append({"id": "friendsite", "name": "أمازون مصر (Amazon)", "domain": "https://m-alaa.co",
                            "type": "general", "max_deals": 4, "urls": []})
+        # V52.61: الفلتر بيتطبق بعد ما كل المتاجر (بما فيها كارفور ومصادر الاكتشاف) اتضافت
+        stores = filter_active_stores(stores, blocked_stores, now)
         if SAT:
             stores = [s_ for s_ in stores if s_["id"] in SAT_ONLY_STORES]
             BOT_BACKOFF.clear()
@@ -5324,10 +5364,6 @@ def main() -> None:
 
         try:
             _fs = discover_friendsite(rules, now)
-            try:
-                _impact_note(rules, "friendsite", len(_fs) + safe_int(FRIENDSITE_DIAG.get("sent")))
-            except Exception:
-                pass
             if _fs:
                 store_diag["friendsite"]["opened"] = True
                 store_diag["friendsite"]["raw"] += len(_fs)
@@ -5933,17 +5969,7 @@ def main() -> None:
                     diag["reject_reasons"]["unverified_discount_rejected"] += 1
 
         fail_counts = rules.setdefault("store_fail_counts", {})
-        for st in stores:
-            sid_f = st["id"]
-            d_f = store_diag[sid_f]
-            if d_f["opened"] and d_f["unique"] > 0:
-                fail_counts[sid_f] = 0
-                blocked_stores.pop(sid_f, None)
-            else:
-                fail_counts[sid_f] = safe_int(fail_counts.get(sid_f)) + 1
-                if fail_counts[sid_f] >= 5 and sid_f not in blocked_stores:
-                    blocked_stores[sid_f] = now + STORE_COOLDOWN
-                    log(f"🚫 {st['name']}: فشل {fail_counts[sid_f]} جولات متتالية — إيقاف مؤقت {STORE_COOLDOWN // 3600} ساعات")
+        apply_store_cooldown(stores, store_diag, fail_counts, blocked_stores, now)   # V52.61
 
         for st in stores:
             d = store_diag[st["id"]]
@@ -6034,6 +6060,11 @@ def main() -> None:
                                for _it in (all_raw_items or []) if str(_it.get("kw") or "") == "amz_ipad"][:6]
             except Exception:
                 _tab_sample = []
+            try:   # V52.61: الأثر بيتقاس آخر المسحة (بعد التقييم والإرسال) وبعددين منفصلين
+                _impact_note(rules, "friendsite", safe_int(FRIENDSITE_DIAG.get("candidates")),
+                             safe_int(FRIENDSITE_DIAG.get("sent")))
+            except Exception as _ie2:
+                log(f"⚠ عدّاد الأثر: {type(_ie2).__name__}")
             _runs.append({
                 "ts": now, "run": rules.get("run_counter", 0), "sent": total_sent,
                 "stores": {sid_: {"opened": d_["opened"], "raw": d_["raw"], "unique": d_["unique"], "exact": d_["exact_models"],
