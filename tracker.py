@@ -3757,6 +3757,7 @@ FRIENDSITE_BUDGET_S = 45.0      # سقف وقت المصدر في المسحة
 FRIENDSITE_UA = "MozillaFreeDealsBot/1.0 (+price tracker; plain request, no impersonation)"
 FRIENDSITE_DIAG: Counter = Counter()
 FRIENDSITE_OK = [False]   # V52.62: هل المصدر رد في المسحة دي (مستقل عن عدد المرشحين)
+FRIENDSITE_ATTEMPT = [False]   # V52.62: هل حاولنا طلب فعلًا في المسحة دي (إيقاف/ميزانية = مش فشل)
 
 _FS_CARD = re.compile(r'<a class="pc" href="(/amazontrack/p/([A-Z0-9]{10})/[^"]*)">(.*?)</a>', re.S)
 _FS_T = re.compile(r'<div class="t"[^>]*>(.*?)</div>', re.S)
@@ -3815,6 +3816,7 @@ def discover_friendsite(rules: dict, now: int) -> List[dict]:
         FRIENDSITE_DIAG["scans"] += 1
         page = ""
         try:
+            FRIENDSITE_ATTEMPT[0] = True   # V52.62: من هنا بقى فيه محاولة حقيقية
             _r = requests.get(FRIENDSITE_URL + cat, headers={"User-Agent": FRIENDSITE_UA}, timeout=20)
             FRIENDSITE_DIAG["req_ok" if _r.status_code == 200 else f"req_http_{_r.status_code}"] += 1
             if _r.status_code == 200:
@@ -3923,6 +3925,8 @@ def run_discovery_sources(stores: list, store_diag: dict, all_raw_items: list, r
     if "arkdisc" in active:
         _items_fn = ark_items_fn or discover_arkhasfeen_items
         _search_fn = ark_search_fn or discover_arkhasfeen_search
+        _ark_before = {k: safe_int(ARK_DISC_DIAG.get(k)) for k in
+                       ("deals_fetch_ok", "deals_fetch_failed", "s_queries", "s_search_failed")}
         try:
             _disc = _items_fn(custom_blocked, custom_bigrams) or []
             try:
@@ -3930,8 +3934,16 @@ def run_discovery_sources(stores: list, store_diag: dict, all_raw_items: list, r
                 _disc.extend(_search_fn(safe_int(rules.get("run_counter")), _known, custom_blocked) or [])
             except Exception as e:
                 log(f"⚠ خطأ بحث أرخص فين المتنوع: {e}")
-            if safe_int(ARK_DISC_DIAG.get("deals_fetch_ok")) or safe_int(ARK_DISC_DIAG.get("s_queries")):
+            # V52.62: «رد» و«حاول» و«اتخطّى» تلات حالات مختلفة — العدّادات تراكمية فبنقيس الفرق
+            _answered = (safe_int(ARK_DISC_DIAG.get("deals_fetch_ok")) > _ark_before["deals_fetch_ok"]
+                         or safe_int(ARK_DISC_DIAG.get("s_queries")) > _ark_before["s_queries"])
+            _tried = (_answered
+                      or safe_int(ARK_DISC_DIAG.get("deals_fetch_failed")) > _ark_before["deals_fetch_failed"]
+                      or safe_int(ARK_DISC_DIAG.get("s_search_failed")) > _ark_before["s_search_failed"])
+            if _answered:
                 store_diag["arkdisc"]["opened"] = True
+            elif not _tried:
+                store_diag["arkdisc"]["skipped"] = True   # إيقاف داخلي/ميزانية: ما حاولناش، مش فشل متجر
             if _disc:
                 store_diag["arkdisc"]["raw"] += len(_disc)
                 all_raw_items.extend(_disc)
@@ -3939,10 +3951,14 @@ def run_discovery_sources(stores: list, store_diag: dict, all_raw_items: list, r
             log(f"⚠ خطأ اكتشاف أرخص فين: {e}")
     if "friendsite" in active:
         _fs_fn = friendsite_fn or discover_friendsite
+        FRIENDSITE_ATTEMPT[0] = False
+        FRIENDSITE_OK[0] = False   # V52.62: علم المسحة، مش علم العمر
         try:
             _fs = _fs_fn(rules, now) or []
             if FRIENDSITE_OK[0]:
                 store_diag["friendsite"]["opened"] = True
+            elif not FRIENDSITE_ATTEMPT[0]:
+                store_diag["friendsite"]["skipped"] = True   # ما حاولناش (معطّل/ميزانية) → مش فشل متجر
             if _fs:
                 store_diag["friendsite"]["raw"] += len(_fs)
                 all_raw_items.extend(_fs)
@@ -3972,13 +3988,15 @@ def apply_store_cooldown(stores: list, store_diag: dict, fail_counts: dict, bloc
         if not sid_f:
             continue
         d_f = store_diag.get(sid_f) or {}
+        if d_f.get("skipped"):
+            continue   # V52.62: مصدر ما حاولناش (إيقاف داخلي/ميزانية) — لا نجاح ولا فشل
+        _until = safe_int(blocked_stores.get(sid_f))
         ok = bool(d_f.get("opened")) and (sid_f in DISCOVERY_SIDS or safe_int(d_f.get("unique")) > 0)
         if ok:
             fail_counts[sid_f] = 0
             blocked_stores.pop(sid_f, None)
             continue
         fail_counts[sid_f] = safe_int(fail_counts.get(sid_f)) + 1
-        _until = safe_int(blocked_stores.get(sid_f))
         if fail_counts[sid_f] >= STORE_FAIL_THRESHOLD and _until <= now:
             blocked_stores[sid_f] = now + STORE_COOLDOWN
             log(f"🚫 {st.get('name', sid_f)}: فشل {fail_counts[sid_f]} جولات متتالية — إيقاف مؤقت {STORE_COOLDOWN // 3600} ساعات")

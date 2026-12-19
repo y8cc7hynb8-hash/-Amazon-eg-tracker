@@ -168,6 +168,7 @@ def check_discovery_orchestration() -> None:
 
     def _fs_empty(rules, now):
         calls["fs"] += 1
+        tracker.FRIENDSITE_ATTEMPT[0] = True
         tracker.FRIENDSITE_OK[0] = True   # المصدر رد بنجاح، بس مفيش مرشحين
         return []
 
@@ -217,6 +218,7 @@ def check_discovery_orchestration() -> None:
     # (ج) مصدر نشط ما ردش خالص → ده فشل حقيقي ولازم يزيد
     def _fs_dead(rules, now):
         calls["fs"] += 1
+        tracker.FRIENDSITE_ATTEMPT[0] = True   # حاولنا وطلبنا فشل
         tracker.FRIENDSITE_OK[0] = False
         return []
 
@@ -227,6 +229,64 @@ def check_discovery_orchestration() -> None:
     tracker.apply_store_cooldown([{"id": "friendsite", "name": "متتبع"}], diag3, fc3, {}, 1_800_000_000)
     if fc3.get("friendsite") != 4:
         fail(f"مصدر ما ردش مااتحسبش فشل (العدّاد {fc3.get('friendsite')} بدل 4)")
+
+
+def _int(v) -> int:
+    try:
+        return int(v or 0)
+    except Exception:
+        return 0
+
+
+def check_cooldown_v2() -> None:
+    """V52.62: مصدر ما حاولناش مش فشل، والإيقاف المنتهي بيدي نافذة جديدة كاملة."""
+    now = 1_800_000_000
+
+    # (هـ) أرخص فين متخطّى داخليًا (إيقاف/ميزانية): لا نداء ولا عدّاد فشل
+    calls = {"n": 0}
+
+    def _ark_skip(cb, cbg):
+        calls["n"] += 1
+        return []          # زي discover_arkhasfeen_items وقت ARK_PAUSE: بيرجع فاضي بلا أي طلب
+
+    def _ark_search_skip(rc, known, cb):
+        return []
+
+    diag = {"arkdisc": {"opened": False, "unique": 0, "raw": 0}}
+    stores = [{"id": "arkdisc", "name": "أرخص فين"}]
+    tracker.run_discovery_sources(stores, diag, [], {}, now, set(), set(),
+                                  ark_items_fn=_ark_skip, ark_search_fn=_ark_search_skip)
+    if not diag["arkdisc"].get("skipped"):
+        fail("أرخص فين: مصدر اتخطّى داخليًا مااتعلمش skipped — هيتحسب فشل")
+    fc: dict = {"arkdisc": 5}
+    bs: dict = {}
+    tracker.apply_store_cooldown(stores, diag, fc, bs, now)
+    if fc.get("arkdisc") != 5:
+        fail(f"مصدر ما حاولناش زوّد/صفّر عدّاد الفشل (صار {fc.get('arkdisc')})")
+    if bs.get("arkdisc"):
+        fail("مصدر ما حاولناش اتوقف مؤقتًا — إيقاف بلا سبب")
+
+    # (و) الإيقاف القديم انتهى + رجوع فاشل → يتقفل تاني فورًا (قاعدة main: الفشل بعد الانتهاء يعيد التسليح)
+    diag2 = {"friendsite": {"opened": False, "unique": 0, "raw": 0}}   # محاولة حقيقية فشلت
+    fc2: dict = {"friendsite": 5}
+    bs2: dict = {"friendsite": now - 10}          # إيقاف منتهي
+    tracker.apply_store_cooldown([{"id": "friendsite", "name": "متتبع"}], diag2, fc2, bs2, now)
+    if _int(bs2.get("friendsite")) <= now:
+        fail("الإيقاف المنتهي ما اتعادش تسليحه بعد رجوع فاشل")
+
+    # (ز) المتتبع معطّل (ما حاولناش) → لا عدّاد
+    def _fs_off(rules, nw):
+        tracker.FRIENDSITE_ATTEMPT[0] = False
+        tracker.FRIENDSITE_OK[0] = False
+        return []
+
+    diag3 = {"friendsite": {"opened": False, "unique": 0, "raw": 0}}
+    tracker.run_discovery_sources([{"id": "friendsite", "name": "متتبع"}], diag3, [], {}, now, set(), set(),
+                                  friendsite_fn=_fs_off)
+    fc3: dict = {"friendsite": 4}
+    tracker.apply_store_cooldown([{"id": "friendsite", "name": "متتبع"}], diag3, fc3, {}, now)
+    if fc3.get("friendsite") != 4:
+        fail(f"متتبع معطّل زوّد عدّاد الفشل (صار {fc3.get('friendsite')})")
 
 
 def self_test() -> None:
@@ -276,6 +336,34 @@ def self_test() -> None:
             del FAILS[before:]
         finally:
             tracker._impact_note = real_note
+        # اختبار سلبي للإيقاف الجديد: نرجّع جسم apply_store_cooldown القديم (بلا skipped وبلا نافذة جديدة)
+        real_cd = tracker.apply_store_cooldown
+        def _old_cd(stores, store_diag, fail_counts, blocked_stores, now):
+            for st in stores:
+                sid_f = str(st.get("id") or "")
+                if not sid_f:
+                    continue
+                d_f = store_diag.get(sid_f) or {}
+                ok = bool(d_f.get("opened")) and (sid_f in tracker.DISCOVERY_SIDS or tracker.safe_int(d_f.get("unique")) > 0)
+                if ok:
+                    fail_counts[sid_f] = 0
+                    blocked_stores.pop(sid_f, None)
+                    continue
+                fail_counts[sid_f] = tracker.safe_int(fail_counts.get(sid_f)) + 1
+                _until = tracker.safe_int(blocked_stores.get(sid_f))
+                if fail_counts[sid_f] >= tracker.STORE_FAIL_THRESHOLD and _until <= now:
+                    blocked_stores[sid_f] = now + tracker.STORE_COOLDOWN
+        try:
+            tracker.apply_store_cooldown = _old_cd
+            before = len(FAILS)
+            print("SMOKE SELFTEST START — فحص الإيقاف الجديد لازم يفشل على المنطق القديم")
+            check_cooldown_v2()
+            if len(FAILS) == before:
+                print("SMOKE FAIL: فحص الإيقاف الجديد ما التقطش المنطق القديم — الفحص أعمى")
+                sys.exit(1)
+            del FAILS[before:]
+        finally:
+            tracker.apply_store_cooldown = real_cd
         # اختبار سلبي للتشغيل: نرجّع السلوك القديم (نداء المصادر بلا احترام الإيقاف + opened بس مع وجود منتجات)
         real_run = tracker.run_discovery_sources
         def _old_run(stores, store_diag, all_raw_items, rules, now, cb, cbg,
@@ -353,6 +441,7 @@ def main() -> None:
     check_impact()
     check_cooldown()
     check_discovery_orchestration()
+    check_cooldown_v2()
     if tracker.EXP_AUDIT.get("ERROR_day_mode_not_applied"):
         fail(f"حارس الوضع سجل خطأ: {dict(tracker.EXP_AUDIT)}")
     if FAILS:
