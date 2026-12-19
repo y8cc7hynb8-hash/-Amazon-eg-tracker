@@ -31,6 +31,27 @@ def build(hour: int):
     return rules, stores
 
 
+def _amz_urls(rules: dict, hour: int) -> int:
+    tracker._cairo_hour = lambda: hour
+    stores = tracker.build_dynamic_stores(dict(rules))
+    amz = [s for s in stores if isinstance(s, dict) and s.get("id") == "amazon"]
+    return len((amz[0].get("urls") if amz else []) or [])
+
+
+def check_uniform() -> None:
+    """V52.63: ميزانية أمازون موحّدة على مدار اليوم، ودرجة الضغط لوحدها هي اللي بتحكمها."""
+    day_n = _amz_urls({}, 10)
+    night_n = _amz_urls({}, 23)
+    if day_n != night_n:
+        fail(f"ميزانية أمازون مش موحّدة: الساعة 10 = {day_n} رابط، الساعة 23 = {night_n}")
+    if day_n <= 0:
+        fail("أمازون بدون روابط في الوضع الموحّد")
+    normal = _amz_urls({"amz_block_pressure": 0.0}, 14)
+    crit = _amz_urls({"amz_block_pressure": 99.0}, 14)
+    if not (0 < crit < normal):
+        fail(f"درجة الضغط مبقاش بيحكم الميزانية: عادي {normal} مقابل حرج {crit}")
+
+
 def check(hour: int, want_mode: str):
     rules, stores = build(hour)
     mode = rules.get("amz_hour_mode")
@@ -364,6 +385,26 @@ def self_test() -> None:
             del FAILS[before:]
         finally:
             tracker.apply_store_cooldown = real_cd
+        # اختبار سلبي للميزانية الموحّدة: نرجّع فلتر النهار القديم ولازم الفحص يفشل
+        real_build = tracker.build_dynamic_stores
+        def _old_hour_build(rules):
+            sts = real_build(rules)
+            if tracker._cairo_hour() < 12:   # وزن الساعات القديم: النهار قائمة أقصر
+                for s in sts:
+                    if isinstance(s, dict) and s.get("id") == "amazon":
+                        s["urls"] = [u for u in s["urls"] if u[2] == "amz_lightning"][:2]
+            return sts
+        try:
+            tracker.build_dynamic_stores = _old_hour_build
+            before = len(FAILS)
+            print("SMOKE SELFTEST START — فحص الميزانية الموحّدة لازم يفشل على وزن الساعات القديم")
+            check_uniform()
+            if len(FAILS) == before:
+                print("SMOKE FAIL: فحص الميزانية الموحّدة ما التقطش وزن الساعات — الفحص أعمى")
+                sys.exit(1)
+            del FAILS[before:]
+        finally:
+            tracker.build_dynamic_stores = real_build
         # اختبار سلبي للتشغيل: نرجّع السلوك القديم (نداء المصادر بلا احترام الإيقاف + opened بس مع وجود منتجات)
         real_run = tracker.run_discovery_sources
         def _old_run(stores, store_diag, all_raw_items, rules, now, cb, cbg,
@@ -423,12 +464,9 @@ def self_test() -> None:
 
 
 def main() -> None:
-    day_mode, day_n = check(15, "day")
-    night_mode, night_n = check(3, "night")
-    for hour, want in ((12, "day"), (22, "night")):
-        _m, _n = check(hour, want)
-    if day_n and night_n and not (0 < day_n < night_n):
-        fail(f"وضع النهار مش أقل من الليل (day={day_n}, night={night_n})")
+    _m, day_n = check(10, "uniform")
+    _m2, night_n = check(23, "uniform")
+    check_uniform()
     # V52.57: الحقول اللي بتتحفظ في rules لازم تعدي من sanitize_rules وإلا بتضيع كل مسحة (عطل دوران الأقسام)
     _rt = tracker.sanitize_rules({"fs_cat_idx": 7})
     if _rt.get("fs_cat_idx") != 7:
@@ -447,7 +485,7 @@ def main() -> None:
     if FAILS:
         print(f"SMOKE FAILED ({len(FAILS)} أخطاء) — ممنوع نبدأ المسح بالكود ده")
         sys.exit(1)
-    print(f"SMOKE OK — amazon urls: day={day_n} night={night_n} | modes: {day_mode}/{night_mode}")
+    print(f"SMOKE OK — amazon urls uniform: hour10={day_n} hour23={night_n}")
 
 
 if __name__ == "__main__":
