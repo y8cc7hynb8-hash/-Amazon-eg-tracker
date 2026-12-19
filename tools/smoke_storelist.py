@@ -310,6 +310,89 @@ def check_send_carry() -> None:
         fail("طابور الترحيل بيضيع عند sanitize_rules — كل مسحة هتبدأ فاضي")
 
 
+def check_budget_paths() -> None:
+    """V52.66: سقف المسحة واحد للمسارين — تنبيه المتابعة بيتحسب، ومايتسجلش كمُرسل لو السقف خلص."""
+    real = (tracker._wl_load, tracker.send_telegram_deal, tracker.save_json, tracker.recheck_own_prices, tracker.SAT)
+    tracker.SAT = False
+    tracker._wl_load = lambda: [{"id": "w1", "name": "لابتوب", "all": ["لابتوب"], "none": [], "min": 0, "drop_pct": 0}]
+    _sent = []
+    tracker.send_telegram_deal = lambda msg, h: (_sent.append(h), 500 + len(_sent))[1]
+    tracker.save_json = lambda *a, **k: None
+    tracker.recheck_own_prices = lambda probe: (int(probe["price"]), 0)
+    items = [{"price": 1000, "link": "https://www.amazon.eg/dp/B0SMOKE1", "title": "لابتوب لينوفو 15", "store": "أمازون مصر (Amazon)", "category": "LAP"},
+             {"price": 2000, "link": "https://www.amazon.eg/dp/B0SMOKE2", "title": "لابتوب اتش بي 14", "store": "أمازون مصر (Amazon)", "category": "LAP"}]
+    try:
+        # (أ) السقف خلص بعد تنبيهات عادية → المتابعة ما ترسلش، وما تسجلش إنها أرسلت
+        tracker.SEND_BUDGET["left"] = 0
+        state: dict = {}
+        n = tracker._watchlist_run(items, {}, state, {}, 1_800_000_000)
+        if n != 0 or state:
+            fail(f"المتابعة أرسلت {n} رغم أن سقف المسحة خلص (state={len(state)})")
+        # (ب) فيه سطر واحد في السقف → سطر واحد بس، وبعدها السقف يبقى صفر (نفس العدّاد)
+        tracker.SEND_BUDGET["left"] = 1
+        state2: dict = {}
+        n2 = tracker._watchlist_run(items, {}, state2, {}, 1_800_000_000)
+        if n2 != 1:
+            fail(f"المتابعة أرسلت {n2} بدل 1 مع سطر واحد متبقي")
+        if tracker.safe_int(tracker.SEND_BUDGET.get("left")) != 0:
+            fail("تنبيه المتابعة مااستهلكش من سقف المسحة — العدّادين منفصلين")
+    finally:
+        tracker._wl_load, tracker.send_telegram_deal, tracker.save_json, tracker.recheck_own_prices, tracker.SAT = real
+
+
+def check_carry_inactive_store() -> None:
+    """V52.66: مُرحَّل لمتجر موقوف يفضل في الطابور (مايتحسبش محقون وما يضيعش)."""
+    now = 1_800_000_000
+    it = {"sid": "2b", "link": "https://2b.com.eg/p/1", "price": 700, "title": "منتج"}
+    rules: dict = {}
+    tracker.carry_defer(rules, "2b", it, now)
+    from collections import defaultdict
+    bucket = defaultdict(list)
+    held_before = tracker.CARRY_DIAG.get("held_inactive", 0)
+    n = tracker.carry_inject(rules, bucket, now + 60, active_sids={"amazon", "noon"})
+    if n != 0 or bucket.get("2b"):
+        fail("مُرحَّل لمتجر موقوف اتحقن رغم إن مفيش دورة تقييم ليه")
+    if not (rules.get("send_carry")):
+        fail("مُرحَّل لمتجر موقوف اتحذف من الطابور — ضاع")
+    if tracker.CARRY_DIAG.get("held_inactive", 0) != held_before + 1:
+        fail("المُعلَّق لمتجر موقوف مااتحسبش")
+    # لما المتجر يرجع: يتحقن ويتحسب
+    bucket2 = defaultdict(list)
+    n2 = tracker.carry_inject(rules, bucket2, now + 120, active_sids={"2b", "amazon"})
+    if n2 != 1 or not bucket2.get("2b"):
+        fail("المُعلَّق مااتحقنش لما المتجر رجع")
+    if rules.get("send_carry"):
+        fail("الطابور مااتنضّفش بعد الحقن")
+
+
+def check_carried_price_guard() -> None:
+    """V52.66: السعر المُرحَّل مايتبعتش من مصدر بديل، ووقت الاقتباس الأصلي مايتجددش."""
+    now = 1_800_000_000
+    # (أ) مُرحَّل + سعر من أرخص فين/لقطة/صفحة قائمة → ممنوع
+    for flag in ("price_via_ark_only", "price_via_lowqta", "price_via_listing"):
+        if not tracker.carried_price_blocked({"carried": True, flag: True}, 999):
+            fail(f"سعر مُرحَّل من {flag} عدّى رغم إنه مش من صفحة المنتج")
+    # (ب) مُرحَّل + سعر من صفحة المنتج نفسها → مسموح
+    if tracker.carried_price_blocked({"carried": True}, 999):
+        fail("سعر مُرحَّل مؤكد من صفحة المنتج اترفض")
+    # (ج) مش مُرحَّل + مصدر بديل → مسموح (السلوك القديم زي ما هو)
+    if tracker.carried_price_blocked({"price_via_listing": True}, 999):
+        fail("سعر غير مُرحَّل من صفحة القائمة اترفض — غيّرنا سلوك مش بتاعنا")
+    # (د) الحارس لازم يكون متوصّل فعلاً في حلقة التقييم، مش دالة يتيمة
+    src = open(tracker.__file__, encoding="utf-8").read()
+    if "if carried_price_blocked(cand, own_p):" not in src:
+        fail("حارس السعر المُرحَّل مش متوصّل في حلقة التقييم")
+    # (هـ) وقت الاقتباس مايتجددش مع إعادة الترحيل
+    it = {"sid": "amazon", "link": "https://www.amazon.eg/dp/B0Q", "price": 500, "title": "x"}
+    rules: dict = {}
+    tracker.carry_defer(rules, "amazon", it, now)
+    first_ts = tracker.safe_int((rules.get("send_carry") or [{}])[0].get("ts"))
+    tracker.carry_defer(rules, "amazon", it, now + 600)
+    last_ts = tracker.safe_int((rules.get("send_carry") or [{}])[-1].get("ts"))
+    if first_ts != now or last_ts != now:
+        fail(f"وقت الاقتباس اتجدد مع إعادة الترحيل ({first_ts} ثم {last_ts} بدل {now})")
+
+
 def check_cooldown_v2() -> None:
     """V52.62: مصدر ما حاولناش مش فشل، والإيقاف المنتهي بيدي نافذة جديدة كاملة."""
     now = 1_800_000_000
@@ -465,6 +548,61 @@ def self_test() -> None:
             del FAILS[before:]
         finally:
             tracker.sanitize_rules = real_san2
+        # اختبار سلبي لسقف المسحة: نرجّع «المتابعة مستثناة» (سقف دائمًا مليان) ولازم الفحص يفشل
+        real_budget = tracker.SEND_BUDGET
+        class _AlwaysFull(dict):
+            def get(self, k, d=None):
+                return 99 if k == "left" else d
+            def __setitem__(self, k, v):
+                pass
+        try:
+            tracker.SEND_BUDGET = _AlwaysFull()
+            before = len(FAILS)
+            print("SMOKE SELFTEST START — فحص سقف المتابعة لازم يفشل لما المتابعة تبقى مستثناة")
+            check_budget_paths()
+            if len(FAILS) == before:
+                print("SMOKE FAIL: فحص سقف المتابعة ما التقطش الاستثناء — الفحص أعمى")
+                sys.exit(1)
+            del FAILS[before:]
+        finally:
+            tracker.SEND_BUDGET = real_budget
+        # اختبار سلبي لمُرحَّل المتجر الموقوف: نرجّع الحقن القديم اللي بيفضي الطابور كله
+        real_inject = tracker.carry_inject
+        def _old_inject(rules, items_by_store, now, active_sids=None):
+            carry = rules.get("send_carry") if isinstance(rules.get("send_carry"), list) else []
+            kept, _d = tracker.carry_trim(carry, now)
+            n = 0
+            for e in kept:
+                sid = str(e.get("sid") or "")
+                if sid and isinstance(e.get("it"), dict):
+                    items_by_store[sid].append(e["it"])
+                    n += 1
+            rules["send_carry"] = []
+            return n
+        try:
+            tracker.carry_inject = _old_inject
+            before = len(FAILS)
+            print("SMOKE SELFTEST START — فحص المُعلَّق لازم يفشل لو الطابور بيتفضى للمتجر الموقوف")
+            check_carry_inactive_store()
+            if len(FAILS) == before:
+                print("SMOKE FAIL: فحص المُعلَّق ما التقطش ضياع المُرحَّل — الفحص أعمى")
+                sys.exit(1)
+            del FAILS[before:]
+        finally:
+            tracker.carry_inject = real_inject
+        # اختبار سلبي لحارس السعر المُرحَّل: نرجّعه دائمًا False
+        real_guard = tracker.carried_price_blocked
+        try:
+            tracker.carried_price_blocked = lambda cand, own_p: False
+            before = len(FAILS)
+            print("SMOKE SELFTEST START — حارس السعر المُرحَّل لازم يفشل لو بقى دائمًا False")
+            check_carried_price_guard()
+            if len(FAILS) == before:
+                print("SMOKE FAIL: حارس السعر المُرحَّل ما التقطش التساهل — الفحص أعمى")
+                sys.exit(1)
+            del FAILS[before:]
+        finally:
+            tracker.carried_price_blocked = real_guard
         # اختبار سلبي للميزانية الموحّدة: نرجّع فلتر النهار القديم ولازم الفحص يفشل
         real_build = tracker.build_dynamic_stores
         def _old_hour_build(rules):
@@ -561,6 +699,9 @@ def main() -> None:
     check_discovery_orchestration()
     check_cooldown_v2()
     check_send_carry()
+    check_budget_paths()
+    check_carry_inactive_store()
+    check_carried_price_guard()
     if tracker.EXP_AUDIT.get("ERROR_day_mode_not_applied"):
         fail(f"حارس الوضع سجل خطأ: {dict(tracker.EXP_AUDIT)}")
     if FAILS:

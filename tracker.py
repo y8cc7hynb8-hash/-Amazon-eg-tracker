@@ -4716,6 +4716,13 @@ def _tg_leads(rules: dict) -> Dict[str, List[str]]:
     return out
 
 
+def carried_price_blocked(cand: dict, own_p: int) -> bool:
+    """V52.66: سعر مُرحَّل مايتبعتش بأسعار بديلة (أرخص فين/لقطة/صفحة قائمة) — لازم تأكيد من صفحة المنتج نفسها.
+    السعر القديم اللي بيتبعت كأنه «من دقايق» هو أسوأ حاجة ممكن تطلع منه."""
+    return bool(cand.get("carried")) and own_p > 0 and bool(
+        cand.get("price_via_ark_only") or cand.get("price_via_lowqta") or cand.get("price_via_listing"))
+
+
 def carry_trim(carry: list, now: int) -> Tuple[list, dict]:
     """V52.64: تنضيف طابور الترحيل — الأقدم من TTL بيتشال (سعره بايت)، والزائد عن سقف اليوم بيتشال من الأقدم."""
     kept: list = []
@@ -4733,22 +4740,30 @@ def carry_trim(carry: list, now: int) -> Tuple[list, dict]:
     return kept, {"age": dropped_age, "oldest": dropped_oldest}
 
 
-def carry_inject(rules: dict, items_by_store, now: int) -> int:
-    """V52.64: إعادة حقن المُرحَّل من المسحة اللي فاتت في قائمة منتجات متجره — بيتقيّم ويتحقق من جديد بنفس المسار."""
+def carry_inject(rules: dict, items_by_store, now: int, active_sids=None) -> int:
+    """V52.64/V52.66: إعادة حقن المُرحَّل في قائمة منتجات متجره — بيتقيّم ويتحقق من جديد بنفس المسار.
+    المتجر الموقوف مؤقتًا مالوش دورة تقييم في المسحة دي، فالمُرحَّل بتاعه يفضل في الطابور (مايتحسبش محقون ولا يضيع)."""
     carry = rules.get("send_carry") if isinstance(rules.get("send_carry"), list) else []
     kept, dropped = carry_trim(carry, now)
+    active = set(active_sids) if active_sids is not None else None
     n = 0
+    rest: list = []
     for e in kept:
         sid = str(e.get("sid") or "")
         it = e.get("it")
-        if sid and isinstance(it, dict):
-            try:
-                it["carried"] = True
-                items_by_store[sid].append(it)
-                n += 1
-            except Exception:
-                CARRY_DIAG["inject_failed"] += 1
-    rules["send_carry"] = []
+        if not sid or not isinstance(it, dict):
+            continue
+        if active is not None and sid not in active:
+            rest.append(e)          # متجر موقوف: يفضل مستني لحد ما يرجع (وTTL هو اللي بيحكم عليه)
+            CARRY_DIAG["held_inactive"] += 1
+            continue
+        try:
+            it["carried"] = True
+            items_by_store[sid].append(it)
+            n += 1
+        except Exception:
+            CARRY_DIAG["inject_failed"] += 1
+    rules["send_carry"] = rest
     CARRY_DIAG["injected"] += n
     CARRY_DIAG["dropped_age"] += dropped["age"]
     CARRY_DIAG["dropped_oldest"] += dropped["oldest"]
@@ -4758,12 +4773,15 @@ def carry_inject(rules: dict, items_by_store, now: int) -> int:
 def carry_defer(rules: dict, sid: str, it: dict, now: int) -> bool:
     """V52.64: زيادة عن سقف المسحة بتترحّل للمسحة الجاية (مش بتتشال).
     بترجع False لو العنصر مش قابل للحفظ (JSON) — ساعتها يتشال ويتحسب، أحسن من إن المسحة تقع."""
+    # V52.66: وقت الاقتباس الأصلي هو اللي بيتحفظ — إعادة الترحيل ما بتجددش الوقت ولا بتخلي السعر يبان طازة
+    _qts = safe_int(it.get("quote_ts")) or now
+    it["quote_ts"] = _qts
     try:
         _copy = json.loads(json.dumps(it))
     except Exception:
         return False
     carry = rules.get("send_carry") if isinstance(rules.get("send_carry"), list) else []
-    carry.append({"sid": str(sid), "ts": now, "it": _copy})
+    carry.append({"sid": str(sid), "ts": _qts, "it": _copy})
     kept, dropped = carry_trim(carry, now)
     rules["send_carry"] = kept
     CARRY_DIAG["deferred"] += 1
@@ -5246,12 +5264,17 @@ def _watchlist_run(items: List[dict], history: dict, state: dict, rules: dict, n
         else:
             lines.append("⚠️ <i>تنبيه سعر لمنتج تتابعه، لم نقارنه بمتاجر أخرى. راجع المواصفات قبل الشراء.</i>")
         lines.append(f"🔗 {sanitize_url(it['link'])}")
+        # V52.66 (قرار main): تنبيهات المتابعة بتتحسب من نفس سقف المسحة — مش مستثناة، ومابتتسجلش كمُرسلة لو السقف خلص
+        if safe_int(SEND_BUDGET.get("left")) <= 0:
+            WATCH_DIAG["budget_hold"] += 1
+            break
         msg_id = send_telegram_deal("\n".join(lines), meta["wh"])
         if msg_id is not None:
             state[meta["wh"]] = {"price": price, "ts": now, "title": it["title"], "brand": it.get("brand", ""), "category": it.get("category", "GEN"),
                                  "variant_key": "", "store": it.get("store", ""), "link": meta["clean"], "url": it["link"].split("?")[0].rstrip("/"),
                                  "message_id": msg_id, "auto_rewarded": False, "rated_by": [], "via": "watch"}
             sent += 1
+            SEND_BUDGET["left"] = max(0, safe_int(SEND_BUDGET.get("left")) - 1)
             WATCH_DIAG["sent_" + str(w.get("id", "w"))] += 1
             save_json(STATE_FILE, state)
             time.sleep(1.1)
@@ -5490,7 +5513,7 @@ def main() -> None:
         items_by_store = defaultdict(list)
         for it in all_raw_items:
             items_by_store[it["sid"]].append(it)
-        carry_inject(rules, items_by_store, now)   # V52.64: المُرحَّل من المسحة اللي فاتت يرجع للتحقق والتقييم
+        carry_inject(rules, items_by_store, now, active_sids={str(s0.get("id")) for s0 in stores if isinstance(s0, dict)})   # V52.66: الموقوف يفضل في الطابور
 
         _groc_idx: List[Tuple[str, int, str]] = []
         for _g in all_raw_items:
@@ -5965,6 +5988,10 @@ def main() -> None:
                         own_p = cand["price"]
                         cand["price_via_listing"] = True
                         diag["reject_reasons"]["listing_price_fallback_used"] += 1
+                if carried_price_blocked(cand, own_p):
+                    # V52.66: مُرحَّل وسعره جه من مصدر بديل — مايتبعتش خالص بدل ما يبان طازة وهو قديم
+                    diag["reject_reasons"]["carried_price_unconfirmed"] += 1
+                    continue
                 if own_p <= 0:
                     # V52.24: تعذر التحقق من صفحة المنتج -> تبويب المحتملة بسعر صفحة القائمة وملاحظة واضحة (قرار المستخدم)
                     if _add_possible(clean_link, cand.get("title", ""), cand.get("store", ""), cand.get("category", "GEN"),
