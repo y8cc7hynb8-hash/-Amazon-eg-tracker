@@ -62,6 +62,12 @@ MAX_REALISTIC_DISC = int(os.environ.get("MAX_REALISTIC_DISC", 65))
 MIN_CONF_VERIFIED = int(os.environ.get("MIN_CONF_VERIFIED", 72))
 
 MAX_DEALS_AMAZON = 15
+# V52.64 (طلب main 19 ديسمبر): سقف 6 تنبيهات في المسحة، والباقي يترحّل للمسحة الجاية بدل ما يتشال.
+SEND_CAP_PER_SCAN = int(os.environ.get("SEND_CAP_PER_SCAN", 6))
+CARRY_MAX = int(os.environ.get("CARRY_MAX", 180))          # يوم كامل عند السقف (30 مسحة × 6)
+CARRY_TTL_S = int(os.environ.get("CARRY_TTL_S", 5400))     # 90 دقيقة: الأقدم من كده سعره بايت
+SEND_BUDGET = {"left": SEND_CAP_PER_SCAN}
+CARRY_DIAG: Counter = Counter()
 MAX_DEALS_NOON = 12
 MAX_DEALS_JUMIA = 10
 MAX_DEALS_OTHER = int(os.environ.get("MAX_DEALS_PER_STORE", 7))
@@ -506,6 +512,10 @@ def sanitize_rules(raw_rules: Any) -> dict:
     _abl = raw_rules.get("amz_budget_last")
     amz_budget_last = ({"blocked": safe_int(_abl.get("blocked")), "ok_pages": safe_int(_abl.get("ok_pages")),
                         "tier": str(_abl.get("tier") or "normal")} if isinstance(_abl, dict) else {})
+    send_carry = []
+    for _e in (raw_rules.get("send_carry") or [])[:CARRY_MAX]:
+        if isinstance(_e, dict) and isinstance(_e.get("it"), dict) and str(_e.get("sid") or ""):
+            send_carry.append({"sid": str(_e["sid"]), "ts": safe_int(_e.get("ts")), "it": _e["it"]})
     impact = {}
     for k, v in (raw_rules.get("impact") or {}).items():
         if not isinstance(v, dict):
@@ -555,6 +565,7 @@ def sanitize_rules(raw_rules: Any) -> dict:
         "noon_ratings": noon_ratings,
         "noon_rating_breaker": noon_rating_breaker,
         "amz_budget_last": amz_budget_last,
+        "send_carry": send_carry,
         "impact": impact,
         # تشخيصات بتتكتب كل مسحة — بنحفظها كمان عشان فحص الذهاب والعودة يبقى بلا استثناءات
         "exp_mode": str(raw_rules.get("exp_mode") or "baseline"),
@@ -4698,6 +4709,62 @@ def _tg_leads(rules: dict) -> Dict[str, List[str]]:
     return out
 
 
+def carry_trim(carry: list, now: int) -> Tuple[list, dict]:
+    """V52.64: تنضيف طابور الترحيل — الأقدم من TTL بيتشال (سعره بايت)، والزائد عن سقف اليوم بيتشال من الأقدم."""
+    kept: list = []
+    dropped_age = 0
+    for e in (carry or []):
+        if not isinstance(e, dict) or not isinstance(e.get("it"), dict):
+            continue
+        if now - safe_int(e.get("ts")) > CARRY_TTL_S:
+            dropped_age += 1
+            continue
+        kept.append(e)
+    dropped_oldest = max(0, len(kept) - CARRY_MAX)
+    if dropped_oldest:
+        kept = kept[dropped_oldest:]
+    return kept, {"age": dropped_age, "oldest": dropped_oldest}
+
+
+def carry_inject(rules: dict, items_by_store, now: int) -> int:
+    """V52.64: إعادة حقن المُرحَّل من المسحة اللي فاتت في قائمة منتجات متجره — بيتقيّم ويتحقق من جديد بنفس المسار."""
+    carry = rules.get("send_carry") if isinstance(rules.get("send_carry"), list) else []
+    kept, dropped = carry_trim(carry, now)
+    n = 0
+    for e in kept:
+        sid = str(e.get("sid") or "")
+        it = e.get("it")
+        if sid and isinstance(it, dict):
+            try:
+                it["carried"] = True
+                items_by_store[sid].append(it)
+                n += 1
+            except Exception:
+                CARRY_DIAG["inject_failed"] += 1
+    rules["send_carry"] = []
+    CARRY_DIAG["injected"] += n
+    CARRY_DIAG["dropped_age"] += dropped["age"]
+    CARRY_DIAG["dropped_oldest"] += dropped["oldest"]
+    return n
+
+
+def carry_defer(rules: dict, sid: str, it: dict, now: int) -> bool:
+    """V52.64: زيادة عن سقف المسحة بتترحّل للمسحة الجاية (مش بتتشال).
+    بترجع False لو العنصر مش قابل للحفظ (JSON) — ساعتها يتشال ويتحسب، أحسن من إن المسحة تقع."""
+    try:
+        _copy = json.loads(json.dumps(it))
+    except Exception:
+        return False
+    carry = rules.get("send_carry") if isinstance(rules.get("send_carry"), list) else []
+    carry.append({"sid": str(sid), "ts": now, "it": _copy})
+    kept, dropped = carry_trim(carry, now)
+    rules["send_carry"] = kept
+    CARRY_DIAG["deferred"] += 1
+    CARRY_DIAG["dropped_age"] += dropped["age"]
+    CARRY_DIAG["dropped_oldest"] += dropped["oldest"]
+    return True
+
+
 def build_dynamic_stores(rules: dict) -> List[dict]:
     run_counter = safe_int(rules.get("run_counter")) + 1
     rules["run_counter"] = run_counter
@@ -5312,6 +5379,7 @@ def main() -> None:
     stores: List[dict] = []
     store_diag: Dict[str, dict] = {}
     total_sent = 0
+    SEND_BUDGET["left"] = SEND_CAP_PER_SCAN   # V52.64: سقف الإرسال لكل مسحة
     fake_caught_this_run = 0
     google_caught_this_run = 0
     live_verified_wins = 0
@@ -5415,6 +5483,7 @@ def main() -> None:
         items_by_store = defaultdict(list)
         for it in all_raw_items:
             items_by_store[it["sid"]].append(it)
+        carry_inject(rules, items_by_store, now)   # V52.64: المُرحَّل من المسحة اللي فاتت يرجع للتحقق والتقييم
 
         _groc_idx: List[Tuple[str, int, str]] = []
         for _g in all_raw_items:
@@ -5787,8 +5856,20 @@ def main() -> None:
                 f"🔗 {safe_link}"
             )
 
+            # V52.64: سقف 6 لكل مسحة — الزيادة تترحّل للمسحة الجاية بدل ما تتشال
+            if safe_int(SEND_BUDGET.get("left")) <= 0:
+                if safe_int(it.get("carry_count")) >= 2:
+                    diag["reject_reasons"]["carry_expired"] += 1
+                    return
+                it["carry_count"] = safe_int(it.get("carry_count")) + 1
+                if carry_defer(rules, sid, it, now):
+                    diag["reject_reasons"]["carried_to_next_scan"] += 1
+                else:
+                    diag["reject_reasons"]["carry_unserializable"] += 1
+                return
             msg_id = send_telegram_deal(msg, it["deal_hash"])
             if msg_id is not None:
+                SEND_BUDGET["left"] = max(0, safe_int(SEND_BUDGET.get("left")) - 1)
                 state[it["deal_hash"]] = {
                     "price": it["price"],
                     "ts": now,
@@ -6097,7 +6178,7 @@ def main() -> None:
                                   "rejects": dict(d_["reject_reasons"]),
                                   "fetch_fail": dict(FETCH_FAIL.get(sid_, {})),
                                   "backoff_s": round(BOT_BACKOFF.get(sid_, 0), 1)} for sid_, d_ in store_diag.items()},
-                "ark_discovery": dict(ARK_DISC_DIAG), "tg_leads": dict(TG_LEAD_DIAG), "ark_oracle": dict(ARK_ORACLE_DIAG), "watch": dict(WATCH_DIAG), "exp": {"mode": str(rules.get("exp_mode") or ""), "paced": bool(rules.get("exp_paced_applied")), "depth": bool(rules.get("exp_depth_applied")), "req_paced": bool(rules.get("exp_paced_req")), "req_depth": bool(rules.get("exp_depth_req")), "audit": dict(EXP_AUDIT)}, "comp_lookup": dict(COMP_LOOKUP_DIAG), "friendsite": dict(FRIENDSITE_DIAG), "model_median": dict(MODEL_MEDIAN_DIAG), "amz_pages": dict(AMZ_PAGE_DIAG), "amz_hours": dict(AMZ_HOUR_DIAG), "impact": dict(rules.get("impact") or {}), "noon_rating": dict(NOON_RATING_DIAG), "browser": dict(BROWSER_DIAG), "browser_used": _BROWSER.get("which", ""),
+                "ark_discovery": dict(ARK_DISC_DIAG), "tg_leads": dict(TG_LEAD_DIAG), "ark_oracle": dict(ARK_ORACLE_DIAG), "watch": dict(WATCH_DIAG), "exp": {"mode": str(rules.get("exp_mode") or ""), "paced": bool(rules.get("exp_paced_applied")), "depth": bool(rules.get("exp_depth_applied")), "req_paced": bool(rules.get("exp_paced_req")), "req_depth": bool(rules.get("exp_depth_req")), "audit": dict(EXP_AUDIT)}, "comp_lookup": dict(COMP_LOOKUP_DIAG), "friendsite": dict(FRIENDSITE_DIAG), "model_median": dict(MODEL_MEDIAN_DIAG), "amz_pages": dict(AMZ_PAGE_DIAG), "amz_hours": dict(AMZ_HOUR_DIAG), "send_carry": {"cap": SEND_CAP_PER_SCAN, "depth": len(rules.get("send_carry") or []), "left": safe_int(SEND_BUDGET.get("left")), **dict(CARRY_DIAG)}, "impact": dict(rules.get("impact") or {}), "noon_rating": dict(NOON_RATING_DIAG), "browser": dict(BROWSER_DIAG), "browser_used": _BROWSER.get("which", ""),
                 "lowqta": dict(LQ_DIAG),
                 "by_cat": dict(CAT_DIAG),
                 "kw_raw": dict(KW_RAW),
@@ -6156,6 +6237,10 @@ def main() -> None:
         summary_lines.append(f"⏸ متاجر موقوفة مؤقتاً بسبب الحجب: {blocked_names}")
     summary_lines.append(f"💾 حالة الذاكرة: {'تم الحفظ في GitHub ✅' if git_ok else 'محفوظ محلياً فقط ⚠️'}")
     summary_lines.append(f"⏱ الوقت: {elapsed:.1f} دقيقة | 📨 إجمالي الصفقات المرسلة: <b>{total_sent}</b>")
+    # V52.64: عمق طابور الترحيل في سطر الصحة — عشان نشوف لو بيتكدس
+    log(f"🚦 سقف الإرسال {SEND_CAP_PER_SCAN}/مسحة — مُرسل {total_sent} — عمق طابور الترحيل {len(rules.get('send_carry') or [])} "
+        f"(رُحّل {CARRY_DIAG.get('deferred', 0)} | دخل {CARRY_DIAG.get('injected', 0)} | سقط بالعمر {CARRY_DIAG.get('dropped_age', 0)} "
+        f"| سقط بالأقدمية {CARRY_DIAG.get('dropped_oldest', 0)})")
     summary_text = "\n".join(summary_lines)
     log("--- انتهت الجولة ---\n" + summary_text)
     send_telegram_summary(summary_text)

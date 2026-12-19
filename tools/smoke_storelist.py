@@ -259,6 +259,57 @@ def _int(v) -> int:
         return 0
 
 
+def check_send_carry() -> None:
+    """V52.64: سقف 6 لكل مسحة، والباقي يترحّل — ويقف على قدميه عبر sanitize، وما يكدّسش أكتر من يوم."""
+    now = 1_800_000_000
+    rules: dict = {}
+
+    # (أ) المُرحَّل بيرجع في المسحة الجاية لنفس المتجر
+    it = {"sid": "amazon", "link": "https://www.amazon.eg/dp/B0X", "price": 999, "title": "منتج"}
+    if not tracker.carry_defer(rules, "amazon", it, now):
+        fail("carry_defer رفض عنصر عادي")
+    if len(rules.get("send_carry") or []) != 1:
+        fail("carry_defer ما حطّش العنصر في الطابور")
+    bucket: dict = {}
+    from collections import defaultdict
+    bucket = defaultdict(list)
+    n = tracker.carry_inject(rules, bucket, now + 60)
+    if n != 1 or len(bucket["amazon"]) != 1:
+        fail(f"carry_inject ما رجّعش العنصر للتقييم (n={n}, bucket={dict(bucket)})")
+    if rules.get("send_carry"):
+        fail("الطابور مااتنضّفش بعد الحقن")
+
+    # (ب) الأقدم من TTL بيتشال ويتحسب — سعره بايت
+    rules2: dict = {"send_carry": [{"sid": "amazon", "ts": now - tracker.CARRY_TTL_S - 10, "it": dict(it)}]}
+    bucket2 = defaultdict(list)
+    before = tracker.CARRY_DIAG.get("dropped_age", 0)
+    if tracker.carry_inject(rules2, bucket2, now) != 0:
+        fail("عنصر أقدم من TTL اتحقن رغم إنه بايت")
+    if tracker.CARRY_DIAG.get("dropped_age", 0) != before + 1:
+        fail("سقوط عنصر بالعمر مااتحسبش")
+
+    # (ج) فوق سقف اليوم يتشال من الأقدم ويتحسب
+    rules3: dict = {"send_carry": [{"sid": "amazon", "ts": now, "it": dict(it)} for _ in range(tracker.CARRY_MAX + 5)]}
+    kept, dropped = tracker.carry_trim(rules3["send_carry"], now)
+    if len(kept) != tracker.CARRY_MAX:
+        fail(f"السقف مااشتغلش: {len(kept)} بدل {tracker.CARRY_MAX}")
+    if dropped["oldest"] != 5:
+        fail(f"سقوط الأقدم مااتحسبش: {dropped}")
+
+    # (د) عنصر مش قابل للحفظ مايوقعش المسحة
+    bad = {"sid": "amazon", "ts": now, "it": {"x": {1, 2, 3}}}
+    rules4: dict = {}
+    if tracker.carry_defer(rules4, "amazon", bad["it"], now):
+        fail("عنصر مش JSON اتحفظ — هيفشل الحفظ بعدين")
+    if rules4.get("send_carry"):
+        fail("عنصر مش JSON دخل الطابور")
+
+    # (هـ) الطابور يعيش عبر sanitize_rules
+    rt = tracker.sanitize_rules({"send_carry": [{"sid": "amazon", "ts": now, "it": dict(it)}]})
+    if len(rt.get("send_carry") or []) != 1:
+        fail("طابور الترحيل بيضيع عند sanitize_rules — كل مسحة هتبدأ فاضي")
+
+
 def check_cooldown_v2() -> None:
     """V52.62: مصدر ما حاولناش مش فشل، والإيقاف المنتهي بيدي نافذة جديدة كاملة."""
     now = 1_800_000_000
@@ -385,6 +436,35 @@ def self_test() -> None:
             del FAILS[before:]
         finally:
             tracker.apply_store_cooldown = real_cd
+        # اختبار سلبي لطابور الترحيل: نسيب النسخة القديمة (بلا سقف ولا عمر) ولازم الفحص يفشل
+        real_trim = tracker.carry_trim
+        def _naive_trim(carry, now):
+            kept = [e for e in (carry or []) if isinstance(e, dict) and isinstance(e.get("it"), dict)]
+            return kept, {"age": 0, "oldest": 0}
+        try:
+            tracker.carry_trim = _naive_trim
+            before = len(FAILS)
+            print("SMOKE SELFTEST START — فحص طابور الترحيل لازم يفشل بلا سقف ولا عمر")
+            check_send_carry()
+            if len(FAILS) == before:
+                print("SMOKE FAIL: فحص طابور الترحيل ما التقطش غياب السقف/العمر — الفحص أعمى")
+                sys.exit(1)
+            del FAILS[before:]
+        finally:
+            tracker.carry_trim = real_trim
+        # اختبار سلبي للحفظ: لو sanitize أسقطت الطابور لازم الفحص يفشل
+        real_san2 = tracker.sanitize_rules
+        try:
+            tracker.sanitize_rules = lambda raw: {k: v for k, v in real_san2(raw).items() if k != "send_carry"}
+            before = len(FAILS)
+            print("SMOKE SELFTEST START — فحص طابور الترحيل لازم يفشل لو الطابور بيضيع في sanitize")
+            check_send_carry()
+            if len(FAILS) == before:
+                print("SMOKE FAIL: فحص طابور الترحيل ما التقطش ضياع الطابور — الفحص أعمى")
+                sys.exit(1)
+            del FAILS[before:]
+        finally:
+            tracker.sanitize_rules = real_san2
         # اختبار سلبي للميزانية الموحّدة: نرجّع فلتر النهار القديم ولازم الفحص يفشل
         real_build = tracker.build_dynamic_stores
         def _old_hour_build(rules):
@@ -480,6 +560,7 @@ def main() -> None:
     check_cooldown()
     check_discovery_orchestration()
     check_cooldown_v2()
+    check_send_carry()
     if tracker.EXP_AUDIT.get("ERROR_day_mode_not_applied"):
         fail(f"حارس الوضع سجل خطأ: {dict(tracker.EXP_AUDIT)}")
     if FAILS:
