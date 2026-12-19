@@ -3841,7 +3841,14 @@ def discover_friendsite(rules: dict, now: int) -> List[dict]:
         cards = _fs_parse(page)
         FRIENDSITE_DIAG["items_parsed"] += len(cards)
         if not cards:
+            # V52.65: تشخيص الصفحة الفاضية — طولها وعدد روابط المنتجات وعلامات الكارت، بدل تخمين
             FRIENDSITE_DIAG["empty_page"] += 1
+            try:
+                _cls_t = 'class="t"'
+                log(f"⚠ المتتبع الخارجي: صفحة {cat} بلا كروت — طول {len(page)} | روابط أمازون {page.count('amazon.eg/dp/')} "
+                    f"| كروت {page.count(_cls_t)} | حالة {FRIENDSITE_DIAG.get('req_ok', 0)}")
+            except Exception:
+                pass
             return out
         # أولوية: «نزول فعلي» عندهم، وبعدها اللي أمازون كاتبة عليه خصم (لسه مش متأكدين منه)
         real = sorted([c for c in cards if c["real_drop"]], key=lambda c: -c["drop_pct"])
