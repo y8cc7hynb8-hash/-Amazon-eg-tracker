@@ -408,8 +408,14 @@ def sanitize_state(raw_state: Any) -> dict:
             # V48.8: حقول المراجعة (V48.4) كانت تُمسح عند كل تحميل للحالة — تُحفظ الآن
             if v.get("alert"):
                 clean[k]["alert"] = str(v.get("alert"))[:1800]
-            if v.get("via") in ("own_page", "listing", "ark", "lowqta"):
+            # V52.68 (ملاحظة main): "watch" كانت مش في القائمة فتنبيهات المتابعة كانت بتتحول لصفقة عادية عند التحميل
+            if v.get("via") in ("own_page", "listing", "ark", "lowqta", "watch"):
                 clean[k]["via"] = v.get("via")
+            # V52.68: الحقول اللي بيحتاجها حارس التكرار القريب (V52.67) كانت بتضيع عند التحميل
+            if v.get("sid"):
+                clean[k]["sid"] = str(v.get("sid"))
+            if v.get("ref_price"):
+                clean[k]["ref_price"] = safe_int(v.get("ref_price"))
             if isinstance(v.get("site"), dict):
                 _s = v["site"]
                 clean[k]["site"] = {"img": str(_s.get("img") or "")[:300], "ref_price": safe_int(_s.get("ref_price")),

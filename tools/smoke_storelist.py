@@ -110,6 +110,33 @@ def check_roundtrip() -> None:
             fail(f"قيمة {k} مش راجعة زي ما هي: كتبنا {v!r} ورجع {rt.get(k)!r}")
 
 
+def check_state_roundtrip() -> None:
+    """V52.68: أي حقل بنكتبه في state لازم يرجع من sanitize_state — نفس عطل المفاتيح اللي main لقاه في rules.
+    الحقل اللي كان بيضيع: via=watch (فكان بيبان صفقة عادية)، وsid/ref_price اللي بيحتاجهم حارس التكرار."""
+    probe = {"p1": {"price": 100, "ts": 1, "title": "t", "brand": "b", "category": "GEN", "variant_key": "v",
+                    "store": "s", "kw": "k", "link": "l", "message_id": 5, "auto_rewarded": False, "rated_by": [],
+                    "via": "watch", "sid": "noon", "ref_price": 150, "alert": "a", "src_age_h": 1.5,
+                    "site": {"img": "i", "ref_price": 150, "saving_pct": 5, "deal_type": "d", "rating": 4.5, "reviews": 10}}}
+    rt = tracker.sanitize_state(probe)
+    got = rt.get("p1") or {}
+    missing = sorted(set(probe["p1"]) - set(got))
+    if missing:
+        fail(f"حقول في state بتضيع عند التحميل: {', '.join(missing)}")
+    if got.get("via") != "watch":
+        fail(f"via=watch مش بيتحفظ (رجع {got.get('via')!r}) — تنبيه المتابعة هيبان صفقة عادية")
+    for v in ("own_page", "listing", "ark", "lowqta"):
+        if tracker.sanitize_state({"x": dict(probe["p1"], via=v)}).get("x", {}).get("via") != v:
+            fail(f"via={v} مش بيتحفظ")
+    if tracker.safe_int(got.get("ref_price")) != 150 or got.get("sid") != "noon":
+        fail("sid/ref_price مش بيتحفظوا — حارس التكرار مش هيشتغل على الحالة المحمّلة")
+    # الحارس نفسه لازم يشتغل على صف محمّل من الملف بعد sanitize
+    loaded = tracker.sanitize_state({"p1": dict(probe["p1"], ts=1_800_000_000 - 600, price=1474, ref_price=1638,
+                                                brand="adidas", title="Adidas Adilette Shower Slides", sid="noon")})
+    cand = {"price": 1474, "ref_price": 1638, "brand": "adidas", "title": "Adidas صنادل أديلت فلو"}
+    if tracker.near_duplicate(cand, "noon", [], loaded, 1_800_000_000) is None:
+        fail("حارس التكرار مش شايف التكرار بعد دورة sanitize (sid/ref_price بيضيعوا)")
+
+
 def check_impact() -> None:
     """V52.61: الأثر على نافذة متحركة، وعددين منفصلين (مؤكد عندنا / مُرسل)."""
     # (أ) 12 مسحة صفر → تحذير
@@ -659,6 +686,27 @@ def self_test() -> None:
             del FAILS[before:]
         finally:
             tracker.near_duplicate = real_dup
+        # اختبار سلبي لذهاب وعودة state: نرجّع القائمة القديمة اللي بتسقط via=watch و sid/ref_price
+        real_ss = tracker.sanitize_state
+        def _old_state(raw_state):
+            clean = real_ss(raw_state)
+            for k, v in clean.items():
+                v.pop("sid", None)
+                v.pop("ref_price", None)
+                if v.get("via") == "watch":
+                    v.pop("via", None)
+            return clean
+        try:
+            tracker.sanitize_state = _old_state
+            before = len(FAILS)
+            print("SMOKE SELFTEST START — فحص ذهاب وعودة state لازم يفشل على القائمة القديمة")
+            check_state_roundtrip()
+            if len(FAILS) == before:
+                print("SMOKE FAIL: فحص ذهاب وعودة state ما التقطش الحقول الضايعة — الفحص أعمى")
+                sys.exit(1)
+            del FAILS[before:]
+        finally:
+            tracker.sanitize_state = real_ss
         # اختبار سلبي للميزانية الموحّدة: نرجّع فلتر النهار القديم ولازم الفحص يفشل
         real_build = tracker.build_dynamic_stores
         def _old_hour_build(rules):
@@ -759,6 +807,7 @@ def main() -> None:
     check_carry_inactive_store()
     check_carried_price_guard()
     check_near_duplicate()
+    check_state_roundtrip()
     if tracker.EXP_AUDIT.get("ERROR_day_mode_not_applied"):
         fail(f"حارس الوضع سجل خطأ: {dict(tracker.EXP_AUDIT)}")
     if FAILS:
