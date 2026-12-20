@@ -4736,6 +4736,19 @@ def dup_brand_token(it: dict) -> str:
     return ""
 
 
+DUP_TITLE_JACCARD = 0.8   # V52.67b: نسبة تشابه العنوان المطلوبة فوق باقي الشروط
+
+
+def title_similarity(a: str, b: str) -> float:
+    """تشابه Jaccard على كلمات العنوان (بعد التطبيع، والأرقام محفوظة عشان الإصدارات تختلف)."""
+    # V52.67b: الأرقام بتتحفظ حتى لو رقم واحد — «1 لتر» مش «4 لتر»
+    ta = {t for t in normalize_text(a).split() if len(t) >= 2 or t.isdigit()}
+    tb = {t for t in normalize_text(b).split() if len(t) >= 2 or t.isdigit()}
+    if not ta or not tb:
+        return 0.0
+    return len(ta & tb) / float(len(ta | tb))
+
+
 def near_duplicate(it: dict, sid: str, sent_now: list, state: dict, now: int):
     """V52.67 (قرار main): تكرار قريب = نفس المتجر + نفس البراند + نفس السعر الحالي + نفس وسيط المرجع.
     الأربعة كلهم لازم يتحققوا مع بعض، وإلا مفيش حجب. بيرجع العنصر الأصلي لو اتلاقى، أو None."""
@@ -4752,7 +4765,11 @@ def near_duplicate(it: dict, sid: str, sent_now: list, state: dict, now: int):
             return False
         if safe_int(o.get("price")) != price or safe_int(o.get("ref_price")) != med:
             return False
-        return dup_brand_token({"brand": o.get("brand"), "title": o.get("title")}) == brand
+        if dup_brand_token({"brand": o.get("brand"), "title": o.get("title")}) != brand:
+            return False
+        # V52.67b: لازم العنوانين يكونوا شبه متطابقين — البراند + السعر + الوسيط لوحدهم كانوا بيحجبوا كتب مختلفة
+        # في نفس السلسلة (Dog Man #4 و Lord of the Fleas مقابل A Tale of Two Kitties، كلهم 643/715).
+        return title_similarity(str(it.get("title") or ""), str(o.get("title") or "")) >= DUP_TITLE_JACCARD
 
     for o in (sent_now or []):
         if isinstance(o, dict) and _same(o):

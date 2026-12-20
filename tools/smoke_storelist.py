@@ -110,6 +110,52 @@ def check_roundtrip() -> None:
             fail(f"قيمة {k} مش راجعة زي ما هي: كتبنا {v!r} ورجع {rt.get(k)!r}")
 
 
+def check_near_duplicate() -> None:
+    """V52.67b: حارس التكرار القريب — الأربعة + تشابه العنوان. الحالات دي جاية من لوج حقيقي (20 ديسمبر)."""
+    now = 1_800_000_000
+
+    def dup(t1, t2, price=643, med=715, brand="dog man", sid="amazon", first_price=None, first_med=None, first_sid=None):
+        first = {"sid": first_sid or sid, "price": price if first_price is None else first_price,
+                 "ref_price": med if first_med is None else first_med, "brand": brand, "title": t1}
+        cand = {"price": price, "ref_price": med, "brand": brand, "title": t2}
+        return tracker.near_duplicate(cand, sid, [first], {}, now)
+
+    # (أ) تكرار حقيقي: نفس العنوان ونفس السعر والوسيط، SKU مختلف
+    if dup("جل استحمام من ديفا، 4 لتر", "جل استحمام من ديفا، 4 لتر", 260, 338, "ديفا") is None:
+        fail("التكرار الحقيقي (عنوان متطابق) مااتحجبش")
+    # (ب) حالات حقيقية من اللوج لازم تعدي: كتب مختلفة في نفس السلسلة، موديلين أديت، مقاسين مختلفين
+    must_pass = {
+        "Dog Man #4 مقابل A Tale of Two Kitties": ("Dog Man And Cat Kid: A Graphic Novel #4: From", "Dog Man: A Tale of Two Kitties: Graphic Novel", 643, 715, "dog man"),
+        "Dog Man Lord of the Fleas مقابل A Tale": ("Dog Man: Lord Of The Fleas: A Graphic Novel M", "Dog Man: A Tale of Two Kitties: Graphic Novel", 643, 715, "dog man"),
+        "Adidas Shower مقابل Adilette Flow": ("Adidas Adilette Shower Slides", "Adidas صنادل أديلت فلو", 1474, 1638, "adidas"),
+        "مقاس 1 لتر مقابل 4 لتر": ("جل استحمام من ديفا، 1 لتر", "جل استحمام من ديفا، 4 لتر", 260, 338, "ديفا"),
+    }
+    for name, (t1, t2, p, m, b) in must_pass.items():
+        if dup(t1, t2, p, m, b) is not None:
+            fail(f"حارس التكرار حجب منتجين مختلفين: {name}")
+    # (ج) كل شرط لوحده لازم يمنع الحجب
+    base = ("جل استحمام من ديفا، 4 لتر", "جل استحمام من ديفا، 4 لتر")
+    if dup(base[0], base[1], 260, 338, "ديفا", first_sid="noon") is not None:
+        fail("حارس التكرار حجب عبر متجرين مختلفين")
+    if dup(base[0], base[1], 260, 338, "ديفا", first_price=261) is not None:
+        fail("حارس التكرار حجب بسعر مختلف")
+    if dup(base[0], base[1], 260, 338, "ديفا", first_med=400) is not None:
+        fail("حارس التكرار حجب بوسيط مختلف")
+    if dup(base[0], base[1], 260, 0, "ديفا") is not None:
+        fail("حارس التكرار حجب بدون وسيط مرجعي")
+    # (د) من state خلال 3 ساعات
+    state = {"h1": {"sid": "amazon", "price": 260, "ref_price": 338, "brand": "ديفا", "title": base[0], "ts": now - 600}}
+    if tracker.near_duplicate({"price": 260, "ref_price": 338, "brand": "ديفا", "title": base[1]}, "amazon", [], state, now) is None:
+        fail("التكرار القريب من state خلال النافذة مااتحجبش")
+    old_state = {"h1": dict(state["h1"], ts=now - tracker.DUP_WINDOW_S - 60)}
+    if tracker.near_duplicate({"price": 260, "ref_price": 338, "brand": "ديفا", "title": base[1]}, "amazon", [], old_state, now) is not None:
+        fail("حارس التكرار حجب عنصر أقدم من النافذة")
+    # (هـ) الحارس متوصّل في مسار الإرسال
+    src = open(tracker.__file__, encoding="utf-8").read()
+    if "near_duplicate(it, sid, _run_sent, state, now)" not in src:
+        fail("حارس التكرار مش متوصّل في مسار الإرسال")
+
+
 def check_state_roundtrip() -> None:
     """V52.68: أي حقل بنكتبه في state لازم يرجع من sanitize_state — نفس عطل المفاتيح اللي main لقاه في rules.
     الحقل اللي كان بيضيع: via=watch (فكان بيبان صفقة عادية)، وsid/ref_price اللي بيحتاجهم حارس التكرار."""
@@ -130,10 +176,10 @@ def check_state_roundtrip() -> None:
     if tracker.safe_int(got.get("ref_price")) != 150 or got.get("sid") != "noon":
         fail("sid/ref_price مش بيتحفظوا — حارس التكرار مش هيشتغل على الحالة المحمّلة")
     # الحارس نفسه لازم يشتغل على صف محمّل من الملف بعد sanitize
-    loaded = tracker.sanitize_state({"p1": dict(probe["p1"], ts=1_800_000_000 - 600, price=1474, ref_price=1638,
-                                                brand="adidas", title="Adidas Adilette Shower Slides", sid="noon")})
-    cand = {"price": 1474, "ref_price": 1638, "brand": "adidas", "title": "Adidas صنادل أديلت فلو"}
-    if tracker.near_duplicate(cand, "noon", [], loaded, 1_800_000_000) is None:
+    loaded = tracker.sanitize_state({"p1": dict(probe["p1"], ts=1_800_000_000 - 600, price=260, ref_price=338,
+                                                brand="ديفا", title="جل استحمام من ديفا، 4 لتر", sid="amazon")})
+    cand = {"price": 260, "ref_price": 338, "brand": "ديفا", "title": "جل استحمام من ديفا، 4 لتر"}
+    if tracker.near_duplicate(cand, "amazon", [], loaded, 1_800_000_000) is None:
         fail("حارس التكرار مش شايف التكرار بعد دورة sanitize (sid/ref_price بيضيعوا)")
 
 
@@ -418,37 +464,6 @@ def check_carried_price_guard() -> None:
     last_ts = tracker.safe_int((rules.get("send_carry") or [{}])[-1].get("ts"))
     if first_ts != now or last_ts != now:
         fail(f"وقت الاقتباس اتجدد مع إعادة الترحيل ({first_ts} ثم {last_ts} بدل {now})")
-
-
-def check_near_duplicate() -> None:
-    """V52.67: حارس التكرار القريب — الأربعة كلهم مع بعض بس (متجر + براند + سعر + وسيط)."""
-    now = 1_800_000_000
-    first = {"sid": "noon", "price": 1474, "ref_price": 1638, "brand": "adidas", "title": "Adidas Adilette Shower Slides", "link": "https://www.noon.com/x/1/p"}
-    pair = {"sid": "noon", "price": 1474, "ref_price": 1638, "brand": "adidas", "title": "Adidas صنادل أديلت فلو", "link": "https://www.noon.com/x/2/p"}
-    if tracker.near_duplicate(pair, "noon", [first], {}, now) is None:
-        fail("التكرار القريب اللي main لقاه (نفس المتجر/البراند/السعر/الوسيط) مااتحجبش")
-    # أي شرط ناقص = مفيش حجب
-    cases = {
-        "متجر مختلف": (dict(pair, sid="amazon"), "amazon"),
-        "براند مختلف": (dict(pair, brand="nike", title="Nike Adilette Shower Slides"), "noon"),
-        "سعر مختلف": (dict(pair, price=1475), "noon"),
-        "وسيط مختلف": (dict(pair, ref_price=1700), "noon"),
-        "بدون وسيط": (dict(pair, ref_price=0), "noon"),
-    }
-    for name, (cand, sid) in cases.items():
-        if tracker.near_duplicate(cand, sid, [first], {}, now) is not None:
-            fail(f"حارس التكرار حجب حالة مش تكرار: {name}")
-    # نفس الحالة من state خلال 3 ساعات
-    state = {"h1": {"sid": "noon", "price": 1474, "ref_price": 1638, "brand": "adidas", "title": "Adidas Adilette Shower Slides", "ts": now - 600}}
-    if tracker.near_duplicate(pair, "noon", [], state, now) is None:
-        fail("التكرار القريب من state خلال النافذة مااتحجبش")
-    state_old = {"h1": dict(state["h1"], ts=now - tracker.DUP_WINDOW_S - 60)}
-    if tracker.near_duplicate(pair, "noon", [], state_old, now) is not None:
-        fail("حارس التكرار حجب عنصر أقدم من النافذة")
-    # الحارس لازم يكون متوصّل في مسار الإرسال
-    src = open(tracker.__file__, encoding="utf-8").read()
-    if "near_duplicate(it, sid, _run_sent, state, now)" not in src:
-        fail("حارس التكرار مش متوصّل في مسار الإرسال")
 
 
 def check_cooldown_v2() -> None:
