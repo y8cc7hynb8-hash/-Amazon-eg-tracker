@@ -393,6 +393,37 @@ def check_carried_price_guard() -> None:
         fail(f"وقت الاقتباس اتجدد مع إعادة الترحيل ({first_ts} ثم {last_ts} بدل {now})")
 
 
+def check_near_duplicate() -> None:
+    """V52.67: حارس التكرار القريب — الأربعة كلهم مع بعض بس (متجر + براند + سعر + وسيط)."""
+    now = 1_800_000_000
+    first = {"sid": "noon", "price": 1474, "ref_price": 1638, "brand": "adidas", "title": "Adidas Adilette Shower Slides", "link": "https://www.noon.com/x/1/p"}
+    pair = {"sid": "noon", "price": 1474, "ref_price": 1638, "brand": "adidas", "title": "Adidas صنادل أديلت فلو", "link": "https://www.noon.com/x/2/p"}
+    if tracker.near_duplicate(pair, "noon", [first], {}, now) is None:
+        fail("التكرار القريب اللي main لقاه (نفس المتجر/البراند/السعر/الوسيط) مااتحجبش")
+    # أي شرط ناقص = مفيش حجب
+    cases = {
+        "متجر مختلف": (dict(pair, sid="amazon"), "amazon"),
+        "براند مختلف": (dict(pair, brand="nike", title="Nike Adilette Shower Slides"), "noon"),
+        "سعر مختلف": (dict(pair, price=1475), "noon"),
+        "وسيط مختلف": (dict(pair, ref_price=1700), "noon"),
+        "بدون وسيط": (dict(pair, ref_price=0), "noon"),
+    }
+    for name, (cand, sid) in cases.items():
+        if tracker.near_duplicate(cand, sid, [first], {}, now) is not None:
+            fail(f"حارس التكرار حجب حالة مش تكرار: {name}")
+    # نفس الحالة من state خلال 3 ساعات
+    state = {"h1": {"sid": "noon", "price": 1474, "ref_price": 1638, "brand": "adidas", "title": "Adidas Adilette Shower Slides", "ts": now - 600}}
+    if tracker.near_duplicate(pair, "noon", [], state, now) is None:
+        fail("التكرار القريب من state خلال النافذة مااتحجبش")
+    state_old = {"h1": dict(state["h1"], ts=now - tracker.DUP_WINDOW_S - 60)}
+    if tracker.near_duplicate(pair, "noon", [], state_old, now) is not None:
+        fail("حارس التكرار حجب عنصر أقدم من النافذة")
+    # الحارس لازم يكون متوصّل في مسار الإرسال
+    src = open(tracker.__file__, encoding="utf-8").read()
+    if "near_duplicate(it, sid, _run_sent, state, now)" not in src:
+        fail("حارس التكرار مش متوصّل في مسار الإرسال")
+
+
 def check_cooldown_v2() -> None:
     """V52.62: مصدر ما حاولناش مش فشل، والإيقاف المنتهي بيدي نافذة جديدة كاملة."""
     now = 1_800_000_000
@@ -603,6 +634,31 @@ def self_test() -> None:
             del FAILS[before:]
         finally:
             tracker.carried_price_blocked = real_guard
+        # اختبار سلبي لحارس التكرار: نرجّعه دائمًا None ولازم الفحص يفشل
+        real_dup = tracker.near_duplicate
+        try:
+            tracker.near_duplicate = lambda it, sid, sent_now, state, now: None
+            before = len(FAILS)
+            print("SMOKE SELFTEST START — حارس التكرار لازم يفشل لو بقى دائمًا None")
+            check_near_duplicate()
+            if len(FAILS) == before:
+                print("SMOKE FAIL: حارس التكرار ما التقطش التعطيل — الفحص أعمى")
+                sys.exit(1)
+            del FAILS[before:]
+        finally:
+            tracker.near_duplicate = real_dup
+        # اختبار سلبي لحارس التكرار المتساهل: يحجب كل حاجة ولازم الفحص يفشل كمان
+        try:
+            tracker.near_duplicate = lambda it, sid, sent_now, state, now: {"title": "x"}
+            before = len(FAILS)
+            print("SMOKE SELFTEST START — حارس التكرار لازم يفشل لو بقى بيحجب كل حاجة")
+            check_near_duplicate()
+            if len(FAILS) == before:
+                print("SMOKE FAIL: حارس التكرار المتساهل ما التقطش — الفحص أعمى")
+                sys.exit(1)
+            del FAILS[before:]
+        finally:
+            tracker.near_duplicate = real_dup
         # اختبار سلبي للميزانية الموحّدة: نرجّع فلتر النهار القديم ولازم الفحص يفشل
         real_build = tracker.build_dynamic_stores
         def _old_hour_build(rules):
@@ -702,6 +758,7 @@ def main() -> None:
     check_budget_paths()
     check_carry_inactive_store()
     check_carried_price_guard()
+    check_near_duplicate()
     if tracker.EXP_AUDIT.get("ERROR_day_mode_not_applied"):
         fail(f"حارس الوضع سجل خطأ: {dict(tracker.EXP_AUDIT)}")
     if FAILS:

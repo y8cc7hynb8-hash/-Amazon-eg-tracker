@@ -4716,6 +4716,52 @@ def _tg_leads(rules: dict) -> Dict[str, List[str]]:
     return out
 
 
+DUP_WINDOW_S = 3 * 3600   # V52.67: نافذة التكرار القريب
+
+
+def dup_brand_token(it: dict) -> str:
+    """البراند المطبَّع، ولو مش موجود نأخد أول كلمة حقيقية في العنوان."""
+    b = normalize_text(str(it.get("brand") or ""))
+    if b:
+        return b
+    for tok in normalize_text(str(it.get("title") or "")).split():
+        if len(tok) >= 3 and tok.isalpha():
+            return tok
+    return ""
+
+
+def near_duplicate(it: dict, sid: str, sent_now: list, state: dict, now: int):
+    """V52.67 (قرار main): تكرار قريب = نفس المتجر + نفس البراند + نفس السعر الحالي + نفس وسيط المرجع.
+    الأربعة كلهم لازم يتحققوا مع بعض، وإلا مفيش حجب. بيرجع العنصر الأصلي لو اتلاقى، أو None."""
+    price = safe_int(it.get("price"))
+    med = safe_int(it.get("ref_price"))
+    if price <= 0 or med <= 0:
+        return None
+    brand = dup_brand_token(it)
+    if not brand:
+        return None
+
+    def _same(o: dict) -> bool:
+        if str(o.get("sid") or "") != str(sid):
+            return False
+        if safe_int(o.get("price")) != price or safe_int(o.get("ref_price")) != med:
+            return False
+        return dup_brand_token({"brand": o.get("brand"), "title": o.get("title")}) == brand
+
+    for o in (sent_now or []):
+        if isinstance(o, dict) and _same(o):
+            return o
+    for o in (state or {}).values():
+        if not isinstance(o, dict):
+            continue
+        if now - safe_int(o.get("ts")) > DUP_WINDOW_S:
+            continue
+        if _same({"sid": o.get("sid"), "price": o.get("price"), "ref_price": o.get("ref_price"),
+                  "brand": o.get("brand"), "title": o.get("title")}):
+            return o
+    return None
+
+
 def carried_price_blocked(cand: dict, own_p: int) -> bool:
     """V52.66: سعر مُرحَّل مايتبعتش بأسعار بديلة (أرخص فين/لقطة/صفحة قائمة) — لازم تأكيد من صفحة المنتج نفسها.
     السعر القديم اللي بيتبعت كأنه «من دقايق» هو أسوأ حاجة ممكن تطلع منه."""
@@ -5779,6 +5825,7 @@ def main() -> None:
             return own_p, own_old_p, live_p, live_st, live_link, google_p, key_matched, ark_p, ark_st
 
         _emitted: Set[str] = set()
+        _run_sent: List[dict] = []   # V52.67: اللي اتبعت في المسحة دي، لحارس التكرار القريب
         store_sent_counts: Counter = Counter()
         cat_sent_limits: Counter = Counter()
         sent_variant_in_run: Set[str] = set()
@@ -5897,6 +5944,13 @@ def main() -> None:
                 else:
                     diag["reject_reasons"]["carry_unserializable"] += 1
                 return
+            # V52.67: حارس التكرار القريب — نفس المتجر + البراند + السعر + وسيط المرجع، وإلا مفيش حجب
+            _dup = near_duplicate(it, sid, _run_sent, state, now)
+            if _dup is not None:
+                diag["reject_reasons"]["near_duplicate_suppressed"] += 1
+                log(f"🔁 حجب تكرار قريب: {str(it.get('title'))[:45]} ≈ {str(_dup.get('title'))[:45]} "
+                    f"| متجر {sid} | سعر {it['price']} | وسيط {safe_int(it.get('ref_price'))} | {it.get('link')} ≈ {_dup.get('link')}")
+                return
             msg_id = send_telegram_deal(msg, it["deal_hash"])
             if msg_id is not None:
                 SEND_BUDGET["left"] = max(0, safe_int(SEND_BUDGET.get("left")) - 1)
@@ -5912,6 +5966,8 @@ def main() -> None:
                     "link": it["clean_link"],
                     "url": it["link"].split("?")[0].rstrip("/"),   # V49.2: الرابط الأصلي بحالته الصحيحة للعرض (clean_link صغير الأحرف لأغراض المطابقة فقط)
                     "message_id": msg_id,
+                    "sid": sid,                          # V52.67: للحارس والأرقام
+                    "ref_price": safe_int(it.get("ref_price")),
                     "auto_rewarded": False,
                     "rated_by": [],
                     "site": {   # V49.0: بيانات موقع العروض
@@ -5927,6 +5983,8 @@ def main() -> None:
                     sent_variant_in_run.add(vk)
                 store_sent_counts[sid] += 1
                 store_diag[sid]["sent"] += 1
+                _run_sent.append({"sid": sid, "price": safe_int(it.get("price")), "ref_price": safe_int(it.get("ref_price")),
+                                  "brand": it.get("brand"), "title": it.get("title"), "link": it.get("link")})
                 if sid == "friendsite":
                     FRIENDSITE_DIAG["sent"] += 1   # V52.57: نسبة الإرسال للمصدر ده متسجلة صريحة مش مستنتجة
                 cat_sent_limits[item_cat] += 1
