@@ -466,6 +466,53 @@ def check_carried_price_guard() -> None:
         fail(f"وقت الاقتباس اتجدد مع إعادة الترحيل ({first_ts} ثم {last_ts} بدل {now})")
 
 
+def check_outcome_counter() -> None:
+    """V52.69: سبب نهائي واحد لكل منتج اتقيّم + مقام بيطابق الإجمالي دايمًا."""
+    from collections import Counter as _C
+    d = {"evaluated": 0, "outcome": _C(), "reject_reasons": _C()}
+    # (أ) كل منتج يتسجل مرة واحدة بس، حتى لو الكود عدّاه مرتين
+    it1 = {"title": "a"}
+    d["evaluated"] += 1
+    tracker._out(d, "no_real_proof", it1)
+    tracker._out(d, "no_real_proof", it1)          # نداء تاني لنفس المنتج
+    if d["outcome"]["no_real_proof"] != 1:
+        fail(f"منتج واحد اتسجل أكتر من مرة: {dict(d['outcome'])}")
+    if d["reject_reasons"]["no_real_proof"] != 1:
+        fail("العدّاد القديم مااتحدثش مع السبب النهائي")
+    # (ب) count_reject=False مايزودش العدّاد القديم (تجنّب العد المزدوج في القرار)
+    it2 = {"title": "b"}
+    d["evaluated"] += 1
+    before = d["reject_reasons"]["no_real_proof"]
+    tracker._out(d, "no_real_proof", it2, count_reject=False)
+    if d["reject_reasons"]["no_real_proof"] != before:
+        fail("count_reject=False زوّد العدّاد القديم — عد مزدوج")
+    # (ج) المقام بيطابق الإجمالي: الناقص بيتحسب unaccounted
+    d2 = {"evaluated": 10, "outcome": _C({"no_real_proof": 6}), "reject_reasons": _C()}
+    tracker.finalize_outcome(d2)
+    if d2["outcome"]["unaccounted"] != 4:
+        fail(f"الناقص مااتحسبش: {dict(d2['outcome'])}")
+    if sum(d2["outcome"].values()) != d2["evaluated"]:
+        fail("المقام مش مطابق للإجمالي بعد الحساب")
+    # (د) الزيادة بتتحسب منفصلة بدل ما تخفي النقص
+    d3 = {"evaluated": 5, "outcome": _C({"a": 6}), "reject_reasons": _C()}
+    tracker.finalize_outcome(d3)
+    if d3["outcome"].get("overcount") != 1:
+        fail(f"الزيادة مااتحسبتش: {dict(d3['outcome'])}")
+    # (هـ) الحارس الساكن: أي continue في مرحلة التقييم لازم يتسجل قبله سبب نهائي
+    src = open(tracker.__file__, encoding="utf-8").read().split("\n")
+    start = next((i for i, l in enumerate(src) if "for clean_link, it in sorted(unique_store_items.items(), key=_claimed):" in l), -1)
+    end = next((i for i, l in enumerate(src) if "count_reject=False)   # V52.69" in l), -1)
+    if start < 0 or end <= start:
+        fail("مش لاقي منطقة التقييم في الكود — الفحص الساكن أعمى")
+        return
+    bad = []
+    for i in range(start, end + 1):
+        if src[i].strip() == "continue" and "_out(" not in "\n".join(src[max(start, i - 4):i]):
+            bad.append(i + 1)
+    if bad:
+        fail(f"خروج من التقييم بلا سبب نهائي في السطور: {bad}")
+
+
 def check_cooldown_v2() -> None:
     """V52.62: مصدر ما حاولناش مش فشل، والإيقاف المنتهي بيدي نافذة جديدة كاملة."""
     now = 1_800_000_000
@@ -722,6 +769,24 @@ def self_test() -> None:
             del FAILS[before:]
         finally:
             tracker.sanitize_state = real_ss
+        # اختبار سلبي لعدّاد الأسباب: نرجّع السلوك القديم (كل نداء بيتسجل، ومن غير unaccounted)
+        real_out, real_fin = tracker._out, tracker.finalize_outcome
+        def _naive_out(diag, reason, it=None, count_reject=True):
+            diag.setdefault("outcome", __import__("collections").Counter())[reason] += 1
+            diag["reject_reasons"][reason] += 1
+        def _naive_fin(diag):
+            return 0
+        try:
+            tracker._out, tracker.finalize_outcome = _naive_out, _naive_fin
+            before = len(FAILS)
+            print("SMOKE SELFTEST START — عدّاد الأسباب لازم يفشل على السلوك القديم (بلا مرة واحدة وبلا unaccounted)")
+            check_outcome_counter()
+            if len(FAILS) == before:
+                print("SMOKE FAIL: عدّاد الأسباب ما التقطش السلوك القديم — الفحص أعمى")
+                sys.exit(1)
+            del FAILS[before:]
+        finally:
+            tracker._out, tracker.finalize_outcome = real_out, real_fin
         # اختبار سلبي للميزانية الموحّدة: نرجّع فلتر النهار القديم ولازم الفحص يفشل
         real_build = tracker.build_dynamic_stores
         def _old_hour_build(rules):
@@ -823,6 +888,7 @@ def main() -> None:
     check_carried_price_guard()
     check_near_duplicate()
     check_state_roundtrip()
+    check_outcome_counter()
     if tracker.EXP_AUDIT.get("ERROR_day_mode_not_applied"):
         fail(f"حارس الوضع سجل خطأ: {dict(tracker.EXP_AUDIT)}")
     if FAILS:

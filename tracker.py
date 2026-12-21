@@ -4722,6 +4722,37 @@ def _tg_leads(rules: dict) -> Dict[str, List[str]]:
     return out
 
 
+def _out(diag: dict, reason: str, it=None, count_reject: bool = True) -> None:
+    """V52.69: سبب نهائي **واحد** لكل منتج اتقيّم — مقام صادق لمقارنة أسباب الرفض.
+    العدّاد القديم (reject_reasons) بيفضل زي ما هو: بيعد أكتر من سبب للمنتج الواحد (mp_*, fb/n-a*, fallback_used).
+    count_reject=False لما المكان اللي بيتنده منه بيعد السبب في reject_reasons بنفسه (تجنّب العد المزدوج)."""
+    if isinstance(it, dict):
+        if it.get("_out_done"):
+            return
+        it["_out_done"] = True
+    diag.setdefault("outcome", Counter())[reason] += 1
+    if count_reject:
+        diag["reject_reasons"][reason] += 1
+
+
+def outcome_snapshot(diag: dict) -> dict:
+    """V52.69: نسخة جاهزة للحفظ — بتقفل unaccounted الأول عشان المقام يطابق الإجمالي."""
+    finalize_outcome(diag)
+    return dict(diag.get("outcome") or {})
+
+
+def finalize_outcome(diag: dict) -> int:
+    """V52.69: أي منتج اتقيّم ومااتسجلش له سبب نهائي يتحسب unaccounted — المجموع لازم يساوي evaluated دايمًا."""
+    ev = safe_int(diag.get("evaluated"))
+    got = sum((diag.get("outcome") or {}).values())
+    gap = ev - got
+    if gap > 0:
+        diag.setdefault("outcome", Counter())["unaccounted"] += gap
+    elif gap < 0:
+        diag.setdefault("outcome", Counter())["overcount"] += -gap
+    return gap
+
+
 DUP_WINDOW_S = 3 * 3600   # V52.67: نافذة التكرار القريب
 
 
@@ -5542,7 +5573,8 @@ def main() -> None:
         store_diag = {
             st["id"]: {
                 "opened": False, "raw": 0, "unique": 0, "exact_models": 0,
-                "cross_matched": 0, "accepted": 0, "sent": 0, "reject_reasons": Counter()
+                "cross_matched": 0, "accepted": 0, "sent": 0, "reject_reasons": Counter(),
+                "evaluated": 0, "outcome": Counter()   # V52.69: مقام صادق لأسباب الرفض
             }
             for st in stores
         }
@@ -5623,22 +5655,23 @@ def main() -> None:
                 _o, _p = kv[1].get("old", 0), kv[1].get("price", 0)
                 return -((_o / _p) if (_p > 0 and _o > _p) else 0)
             for clean_link, it in sorted(unique_store_items.items(), key=_claimed):
+                diag["evaluated"] += 1   # V52.69
                 if it["exact_model"]:
                     diag["exact_models"] += 1
 
                 deal_hash = hashlib.md5(clean_link.encode()).hexdigest()[:16]
                 if deal_hash in blocked_deals:
-                    diag["reject_reasons"]["user_blocked"] += 1
+                    _out(diag, "user_blocked", it)
                     continue
 
                 prev_sent = state.get(deal_hash)
                 if prev_sent and it["price"] >= prev_sent.get("price", it["price"]) * REALERT_MIN_EXTRA_DROP_RATIO:
-                    diag["reject_reasons"]["recently_sent_14d"] += 1
+                    _out(diag, "recently_sent_14d", it)
                     continue
 
                 v_key = it.get("variant_key", "")
                 if it["exact_model"] and v_key in sent_by_variant and it["price"] >= sent_by_variant[v_key] * REALERT_MIN_EXTRA_DROP_RATIO:
-                    diag["reject_reasons"]["recently_sent_variant_14d"] += 1
+                    _out(diag, "recently_sent_variant_14d", it)
                     continue
 
                 h_stats = record_and_analyze_history(history, state, rules, deal_hash, clean_link, it["price"], now,
@@ -5650,6 +5683,7 @@ def main() -> None:
                 if it.get("ark_disc"):
                     _apply_ark_disc(it, it["ark_disc"], clean_link, deal_hash, h_stats)
                     pre_candidates.append(it)
+                    _out(diag, "to_possible_cross_match", it)
                     continue
 
                 lowest_other = 0
@@ -5752,6 +5786,7 @@ def main() -> None:
                 if it.get("exact_model"):
                     CAT_DIAG[f"{item_cat}|exact"] += 1
                 CAT_DIAG[f"{item_cat}|{'PASS' if is_deal else reason}"] += 1
+                _out(diag, "passed_to_verification" if is_deal else str(reason or "unknown"), it, count_reject=False)   # V52.69
 
                 if not is_deal:
                     if reason == "no_real_proof" and ark_budget[0] > 0 and ark_store_used[sid] < ARK_MARKET_STORE_CAP.get(sid, ARK_MARKET_STORE_CAP_DEFAULT) and it["exact_model"] and _is_ark_compare_cat(it.get("category", ""), it.get("title", "")):   # V52.26: موبايلات + تابلت + سماعات فقط
@@ -6301,6 +6336,8 @@ def main() -> None:
                 "stores": {sid_: {"opened": d_["opened"], "raw": d_["raw"], "unique": d_["unique"], "exact": d_["exact_models"],
                                   "cross": d_["cross_matched"], "accepted": d_["accepted"], "sent": d_["sent"],
                                   "rejects": dict(d_["reject_reasons"]),
+                                  "evaluated": safe_int(d_.get("evaluated")),
+                                  "outcome": outcome_snapshot(d_),
                                   "fetch_fail": dict(FETCH_FAIL.get(sid_, {})),
                                   "backoff_s": round(BOT_BACKOFF.get(sid_, 0), 1)} for sid_, d_ in store_diag.items()},
                 "ark_discovery": dict(ARK_DISC_DIAG), "tg_leads": dict(TG_LEAD_DIAG), "ark_oracle": dict(ARK_ORACLE_DIAG), "watch": dict(WATCH_DIAG), "exp": {"mode": str(rules.get("exp_mode") or ""), "paced": bool(rules.get("exp_paced_applied")), "depth": bool(rules.get("exp_depth_applied")), "req_paced": bool(rules.get("exp_paced_req")), "req_depth": bool(rules.get("exp_depth_req")), "audit": dict(EXP_AUDIT)}, "comp_lookup": dict(COMP_LOOKUP_DIAG), "friendsite": dict(FRIENDSITE_DIAG), "model_median": dict(MODEL_MEDIAN_DIAG), "amz_pages": dict(AMZ_PAGE_DIAG), "amz_hours": dict(AMZ_HOUR_DIAG), "send_carry": {"cap": SEND_CAP_PER_SCAN, "depth": len(rules.get("send_carry") or []), "left": safe_int(SEND_BUDGET.get("left")), **dict(CARRY_DIAG)}, "impact": dict(rules.get("impact") or {}), "noon_rating": dict(NOON_RATING_DIAG), "browser": dict(BROWSER_DIAG), "browser_used": _BROWSER.get("which", ""),
