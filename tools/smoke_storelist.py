@@ -466,6 +466,24 @@ def check_carried_price_guard() -> None:
         fail(f"وقت الاقتباس اتجدد مع إعادة الترحيل ({first_ts} ثم {last_ts} بدل {now})")
 
 
+def check_alert_wording() -> None:
+    """V52.70 (قرار main): صفر سعر من صفحة المنتج مش دليل حجب — التنبيه مايقولش «محجوبة»."""
+    src = open(tracker.__file__, encoding="utf-8").read().split("\n")
+    start = next((i for i, l in enumerate(src) if "page_line = (" in l), -1)
+    end = next((i for i, l in enumerate(src) if "page_line = \"⚠️" in l), -1)
+    if start < 0 or end < 0 or end <= start:
+        fail("مش لاقي سطور نص التنبيه في الكود — الفحص أعمى")
+        return
+    block_txt = "\n".join(src[start:end + 3])
+    if "محجوبة" in block_txt:
+        fail("نص التنبيه لسه بيقول «محجوبة» — ده ادعاء حجب مش مقاس")
+    if "لم نقدر نأكده من صفحة المنتج" not in block_txt:
+        fail("نص التنبيه مش بيقول إن السعر مش مؤكد من صفحة المنتج")
+    # نفس الادعاء في تسمية التقرير اليومي
+    if "صفحة المتجر محجوبة" in "\n".join(src):
+        fail("تسمية التقرير اليومي لسه بتقول «محجوبة»")
+
+
 def check_outcome_counter() -> None:
     """V52.69: سبب نهائي واحد لكل منتج اتقيّم + مقام بيطابق الإجمالي دايمًا."""
     from collections import Counter as _C
@@ -787,6 +805,27 @@ def self_test() -> None:
             del FAILS[before:]
         finally:
             tracker._out, tracker.finalize_outcome = real_out, real_fin
+        # اختبار سلبي لنص التنبيه: نرجّع «محجوبة» في السطر ولازم الفحص يفشل
+        real_file = tracker.__file__
+        import tempfile, os as _os
+        _tmp = _os.path.join(tempfile.gettempdir(), "tracker_wording_probe.py")
+        _src = open(real_file, encoding="utf-8").read().replace("ولم نقدر نأكده من صفحة المنتج", "صفحة المنتج لم تُفتح (محجوبة)")
+        open(_tmp, "w", encoding="utf-8").write(_src)
+        try:
+            tracker.__file__ = _tmp
+            before = len(FAILS)
+            print("SMOKE SELFTEST START — فحص نص التنبيه لازم يفشل لو رجع «محجوبة»")
+            check_alert_wording()
+            if len(FAILS) == before:
+                print("SMOKE FAIL: فحص نص التنبيه ما التقطش الادعاء — الفحص أعمى")
+                sys.exit(1)
+            del FAILS[before:]
+        finally:
+            tracker.__file__ = real_file
+            try:
+                _os.remove(_tmp)
+            except Exception:
+                pass
         # اختبار سلبي للميزانية الموحّدة: نرجّع فلتر النهار القديم ولازم الفحص يفشل
         real_build = tracker.build_dynamic_stores
         def _old_hour_build(rules):
@@ -889,6 +928,7 @@ def main() -> None:
     check_near_duplicate()
     check_state_roundtrip()
     check_outcome_counter()
+    check_alert_wording()
     if tracker.EXP_AUDIT.get("ERROR_day_mode_not_applied"):
         fail(f"حارس الوضع سجل خطأ: {dict(tracker.EXP_AUDIT)}")
     if FAILS:

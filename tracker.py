@@ -5398,7 +5398,7 @@ DAILY_REJECT_LABELS = {
     "no_real_proof": "بلا إثبات مستقل", "fake_inflated_old_price": "سعر قديم مشكوك", "low_product_rating": "تقييم منخفض",
     "below_min_price": "أقل من الحد الأدنى للسعر", "recently_sent_14d": "أُرسلت مؤخراً", "recently_sent_variant_14d": "أُرسلت مؤخراً",
     "competitor_is_cheaper_or_equal": "متجر آخر أرخص أو مساوٍ", "unrealistic_or_inflated_disc": "خصم غير واقعي",
-    "above_own_history_median": "فوق وسيطه التاريخي", "own_page_unreachable": "صفحة المتجر محجوبة (غير مؤكد)",
+    "above_own_history_median": "فوق وسيطه التاريخي", "own_page_unreachable": "تعذر تأكيد سعر صفحة المنتج",
     "cheaper_on_google": "أرخص في جوجل", "caught_cheaper_on_competitor_live": "أرخص عند منافس (تحقق مباشر)",
     "arkhasfeen_unknown_deferred": "أرخص فين غير متاح (مؤجل)", "price_increased_since_scan": "السعر ارتفع",
 }
@@ -5978,10 +5978,11 @@ def main() -> None:
             _lqh = it.get("lq_fresh_h")
             _lq_age = (f"منذ {max(1, int(_lqh * 60))} دقيقة" if isinstance(_lqh, (int, float)) and 0 <= _lqh < 1
                        else (f"منذ {int(round(_lqh))} ساعة" if isinstance(_lqh, (int, float)) and _lqh >= 0 else "حديثًا"))
-            page_line = ("⚠️ <i>السعر مؤكد عبر أرخص فين وليس من صفحة المتجر نفسها (الصفحة محجوبة)</i>\n" if it.get("price_via_ark_only")
-                         else (f"⚠️ <i>السعر مؤكد عبر متتبع «لقطة» (مراجعة {_lq_age}) وليس من صفحة المتجر نفسها (الصفحة محجوبة)</i>\n" if it.get("price_via_lowqta") else ""))
+            # V52.70 (قرار main): مفيش «محجوبة» — صفر سعر من صفحة المنتج مش دليل حجب (ممكن صفحة وصلت بلا سعر مقروء أو خطأ).
+            page_line = ("⚠️ <i>السعر مؤكد عبر أرخص فين ولم نقدر نأكده من صفحة المنتج</i>\n" if it.get("price_via_ark_only")
+                         else (f"⚠️ <i>السعر مؤكد عبر متتبع «لقطة» (مراجعة {_lq_age}) ولم نقدر نأكده من صفحة المنتج</i>\n" if it.get("price_via_lowqta") else ""))
             if it.get("price_via_listing"):
-                page_line = "⚠️ <i>السعر من صفحة قائمة المتجر قبل دقائق؛ صفحة المنتج لم تُفتح (محجوبة)</i>\n"
+                page_line = "⚠️ <i>السعر من صفحة قائمة المتجر، ولم نقدر نأكده من صفحة المنتج</i>\n"
             safe_link = add_partner_tag(sanitize_url(it["link"]), sid)
 
             msg = (
