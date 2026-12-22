@@ -466,6 +466,35 @@ def check_carried_price_guard() -> None:
         fail(f"وقت الاقتباس اتجدد مع إعادة الترحيل ({first_ts} ثم {last_ts} بدل {now})")
 
 
+def check_verify_tally() -> None:
+    """V52.71: المرحلة الثانية — كل مجموعة تتجمع على أصلها، وقطع الميزانية مش فشل."""
+    v = tracker.verify_tally(100, 60, 10, ["accepted"] * 3 + ["error"] * 1 + ["rejected"] * 6, 2, 1, 0)
+    if v["grouped_out"] + v["budget_cut"] + v["attempted"] != 100:
+        fail(f"مرحلة التقييم مش متجمعة: {v}")
+    if v["accepted"] + v["rejected"] + v["error"] != v["attempted"]:
+        fail(f"محاولات التحقق مش متجمعة: {v}")
+    if v["sent"] + v["deferred"] + v["suppressed"] + v["held"] != v["accepted"]:
+        fail(f"المقبول مش متجمع على المُرسل/المؤجَّل/المحجوب/المحتجز: {v}")
+    if v["budget_cut"] != 50:
+        fail(f"قطع الميزانية مش محسوب صح: {v['budget_cut']} بدل 50")
+    # حالة كلها ميزانية: 60 اتجمّعوا و10 اتجرّبوا → 50 قطع ميزانية، ومفيش فشل مزعوم
+    v2 = tracker.verify_tally(60, 60, 10, ["rejected"] * 10, 0, 0, 0)
+    if v2["budget_cut"] != 50 or v2["rejected"] != 10 or v2["grouped_out"] != 0:
+        fail(f"حالة الميزانية الكاملة غلط: {v2}")
+    # المحتجز: مقبول لكن مااتبعشش (سقف متجر/قسم) مايتحسبش فشل ولا يختفي
+    v3 = tracker.verify_tally(5, 5, 5, ["accepted"] * 5, 2, 1, 1)
+    if v3["held"] != 1:
+        fail(f"المحتجز مش محسوب: {v3}")
+    # الحُقن لازم تكون موجودة فعلاً في الكود
+    src = open(tracker.__file__, encoding="utf-8").read()
+    if 'c["_v_verdict"] = "accepted"' not in src:
+        fail("القبول مش بيسجل حكم التحقق")
+    if 'cand["_v_verdict"] = "error"' not in src:
+        fail("فشل التحقق مش بيسجل error — هيتحسب رفض")
+    if "VERIFY_DIAG.update(verify_tally(" not in src:
+        fail("تجميع المرحلة الثانية مش متوصّل في المسحة")
+
+
 def check_alert_wording() -> None:
     """V52.70 (قرار main): صفر سعر من صفحة المنتج مش دليل حجب — التنبيه مايقولش «محجوبة»."""
     src = open(tracker.__file__, encoding="utf-8").read().split("\n")
@@ -826,6 +855,23 @@ def self_test() -> None:
                 _os.remove(_tmp)
             except Exception:
                 pass
+        # اختبار سلبي لتجميع المرحلة الثانية: نسخة بتعتبر كل اللي اتجمّع «اتجرّب»
+        real_tally = tracker.verify_tally
+        def _naive_tally(pre_n, deduped_n, attempted_n, verdicts, sent_n, deferred_n, suppressed_n):
+            return {"grouped_out": 0, "budget_cut": 0, "attempted": deduped_n,
+                    "accepted": 0, "rejected": deduped_n, "error": 0,
+                    "sent": sent_n, "deferred": deferred_n, "suppressed": suppressed_n, "held": 0}
+        try:
+            tracker.verify_tally = _naive_tally
+            before = len(FAILS)
+            print("SMOKE SELFTEST START — تجميع المرحلة الثانية لازم يفشل لو الميزانية اتحسبت محاولات")
+            check_verify_tally()
+            if len(FAILS) == before:
+                print("SMOKE FAIL: تجميع المرحلة الثانية ما التقطش الخلط — الفحص أعمى")
+                sys.exit(1)
+            del FAILS[before:]
+        finally:
+            tracker.verify_tally = real_tally
         # اختبار سلبي للميزانية الموحّدة: نرجّع فلتر النهار القديم ولازم الفحص يفشل
         real_build = tracker.build_dynamic_stores
         def _old_hour_build(rules):
@@ -929,6 +975,7 @@ def main() -> None:
     check_state_roundtrip()
     check_outcome_counter()
     check_alert_wording()
+    check_verify_tally()
     if tracker.EXP_AUDIT.get("ERROR_day_mode_not_applied"):
         fail(f"حارس الوضع سجل خطأ: {dict(tracker.EXP_AUDIT)}")
     if FAILS:

@@ -4722,6 +4722,33 @@ def _tg_leads(rules: dict) -> Dict[str, List[str]]:
     return out
 
 
+VERIFY_DIAG: Counter = Counter()   # V52.71: المرحلة الثانية — من التقييم للتحقق للإرسال، بأرقام بتتجمع
+
+
+def verify_tally(pre_n: int, deduped_n: int, attempted_n: int, verdicts: list, sent_n: int,
+                 deferred_n: int, suppressed_n: int) -> dict:
+    """V52.71 (طلب main): فصل «خرج من التجميع» و«خرج بميزانية التحقق» عن «اتجرّب فعلًا»،
+    وفصل المُرسل عن المُؤجَّل والمحجوب، عشان قطع الميزانية ما يبانش فشل.
+    كل مجموعة تتجمع على أصلها: التقييم = الثلاثة، المحاولات = accepted+rejected+error،
+    المقبول = مُرسل+مؤجَّل+محجوب+محتجز."""
+    acc = sum(1 for v in verdicts if v == "accepted")
+    err = sum(1 for v in verdicts if v == "error")
+    rej = max(0, attempted_n - acc - err)
+    held = max(0, acc - sent_n - deferred_n - suppressed_n)
+    return {
+        "grouped_out": max(0, pre_n - deduped_n),
+        "budget_cut": max(0, deduped_n - attempted_n),
+        "attempted": attempted_n,
+        "accepted": acc,
+        "rejected": rej,
+        "error": err,
+        "sent": sent_n,
+        "deferred": deferred_n,
+        "suppressed": suppressed_n,
+        "held": held,
+    }
+
+
 def _out(diag: dict, reason: str, it=None, count_reject: bool = True) -> None:
     """V52.69: سبب نهائي **واحد** لكل منتج اتقيّم — مقام صادق لمقارنة أسباب الرفض.
     العدّاد القديم (reject_reasons) بيفضل زي ما هو: بيعد أكتر من سبب للمنتج الواحد (mp_*, fb/n-a*, fallback_used).
@@ -5520,6 +5547,7 @@ def main() -> None:
     store_diag: Dict[str, dict] = {}
     total_sent = 0
     SEND_BUDGET["left"] = SEND_CAP_PER_SCAN   # V52.64: سقف الإرسال لكل مسحة
+    VERIFY_DIAG.clear()   # V52.71
     fake_caught_this_run = 0
     google_caught_this_run = 0
     live_verified_wins = 0
@@ -6067,6 +6095,7 @@ def main() -> None:
         final_verified: List[dict] = []
 
         def _accept(c: dict) -> None:
+            c["_v_verdict"] = "accepted"   # V52.71
             final_verified.append(c)
             if INSTANT_ALERTS:   # V50.3: تنبيه فوري عند اكتمال التحقق (نفس شروط القبول، تغيير توقيت فقط)
                 try:
@@ -6085,6 +6114,7 @@ def main() -> None:
                     own_p, own_old_p, live_p, live_st, live_link, google_p, key_matched, ark_p, ark_st = fut.result()
                 except Exception:
                     own_p, own_old_p, live_p, live_st, live_link, google_p, key_matched, ark_p, ark_st = 0, 0, 0, "", "", 0, False, 0, ""
+                    cand["_v_verdict"] = "error"   # V52.71: فشل التحقق نفسه، مش رفض
 
                 # 1) صفحة المنتج نفسها هي الحكم الأخير على السعر
                 if own_p <= 0:
@@ -6238,6 +6268,14 @@ def main() -> None:
         fail_counts = rules.setdefault("store_fail_counts", {})
         apply_store_cooldown(stores, store_diag, fail_counts, blocked_stores, now)   # V52.61
 
+        # V52.71: تجميع أرقام المرحلة الثانية
+        _deal_sent = sum(safe_int(dd.get("sent")) for dd in store_diag.values())
+        _deferred = sum(safe_int(dd["reject_reasons"].get("carried_to_next_scan")) for dd in store_diag.values())
+        _suppressed = sum(safe_int(dd["reject_reasons"].get("near_duplicate_suppressed")) for dd in store_diag.values())
+        VERIFY_DIAG.update(verify_tally(len(pre_candidates), len(deduped_pool), len(to_verify),
+                                        [c.get("_v_verdict") or "rejected" for c in to_verify],
+                                        _deal_sent, _deferred, _suppressed))
+
         for st in stores:
             d = store_diag[st["id"]]
             top_r = ", ".join(f"{k}:{v}" for k, v in d["reject_reasons"].most_common(4)) or "لا يوجد"
@@ -6341,7 +6379,7 @@ def main() -> None:
                                   "outcome": outcome_snapshot(d_),
                                   "fetch_fail": dict(FETCH_FAIL.get(sid_, {})),
                                   "backoff_s": round(BOT_BACKOFF.get(sid_, 0), 1)} for sid_, d_ in store_diag.items()},
-                "ark_discovery": dict(ARK_DISC_DIAG), "tg_leads": dict(TG_LEAD_DIAG), "ark_oracle": dict(ARK_ORACLE_DIAG), "watch": dict(WATCH_DIAG), "exp": {"mode": str(rules.get("exp_mode") or ""), "paced": bool(rules.get("exp_paced_applied")), "depth": bool(rules.get("exp_depth_applied")), "req_paced": bool(rules.get("exp_paced_req")), "req_depth": bool(rules.get("exp_depth_req")), "audit": dict(EXP_AUDIT)}, "comp_lookup": dict(COMP_LOOKUP_DIAG), "friendsite": dict(FRIENDSITE_DIAG), "model_median": dict(MODEL_MEDIAN_DIAG), "amz_pages": dict(AMZ_PAGE_DIAG), "amz_hours": dict(AMZ_HOUR_DIAG), "send_carry": {"cap": SEND_CAP_PER_SCAN, "depth": len(rules.get("send_carry") or []), "left": safe_int(SEND_BUDGET.get("left")), **dict(CARRY_DIAG)}, "impact": dict(rules.get("impact") or {}), "noon_rating": dict(NOON_RATING_DIAG), "browser": dict(BROWSER_DIAG), "browser_used": _BROWSER.get("which", ""),
+                "ark_discovery": dict(ARK_DISC_DIAG), "tg_leads": dict(TG_LEAD_DIAG), "ark_oracle": dict(ARK_ORACLE_DIAG), "watch": dict(WATCH_DIAG), "exp": {"mode": str(rules.get("exp_mode") or ""), "paced": bool(rules.get("exp_paced_applied")), "depth": bool(rules.get("exp_depth_applied")), "req_paced": bool(rules.get("exp_paced_req")), "req_depth": bool(rules.get("exp_depth_req")), "audit": dict(EXP_AUDIT)}, "comp_lookup": dict(COMP_LOOKUP_DIAG), "friendsite": dict(FRIENDSITE_DIAG), "model_median": dict(MODEL_MEDIAN_DIAG), "amz_pages": dict(AMZ_PAGE_DIAG), "amz_hours": dict(AMZ_HOUR_DIAG), "verify": dict(VERIFY_DIAG), "send_carry": {"cap": SEND_CAP_PER_SCAN, "depth": len(rules.get("send_carry") or []), "left": safe_int(SEND_BUDGET.get("left")), **dict(CARRY_DIAG)}, "impact": dict(rules.get("impact") or {}), "noon_rating": dict(NOON_RATING_DIAG), "browser": dict(BROWSER_DIAG), "browser_used": _BROWSER.get("which", ""),
                 "lowqta": dict(LQ_DIAG),
                 "by_cat": dict(CAT_DIAG),
                 "kw_raw": dict(KW_RAW),
