@@ -468,7 +468,9 @@ def check_carried_price_guard() -> None:
 
 def check_verify_tally() -> None:
     """V52.71: المرحلة الثانية — كل مجموعة تتجمع على أصلها، وقطع الميزانية مش فشل."""
-    v = tracker.verify_tally(100, 60, 10, ["accepted"] * 3 + ["error"] * 1 + ["rejected"] * 6, 2, 1, 0)
+    v = tracker.verify_tally(pre_n=100, deduped_n=60, attempted_n=10,
+                             verdicts=["accepted"] * 3 + ["error"] * 1 + ["rejected"] * 6,
+                             sent_n=2, deferred_n=1, suppressed_n=0)
     if v["grouped_out"] + v["budget_cut"] + v["attempted"] != 100:
         fail(f"مرحلة التقييم مش متجمعة: {v}")
     if v["accepted"] + v["rejected"] + v["error"] != v["attempted"]:
@@ -478,11 +480,13 @@ def check_verify_tally() -> None:
     if v["budget_cut"] != 50:
         fail(f"قطع الميزانية مش محسوب صح: {v['budget_cut']} بدل 50")
     # حالة كلها ميزانية: 60 اتجمّعوا و10 اتجرّبوا → 50 قطع ميزانية، ومفيش فشل مزعوم
-    v2 = tracker.verify_tally(60, 60, 10, ["rejected"] * 10, 0, 0, 0)
+    v2 = tracker.verify_tally(pre_n=60, deduped_n=60, attempted_n=10, verdicts=["rejected"] * 10,
+                              sent_n=0, deferred_n=0, suppressed_n=0)
     if v2["budget_cut"] != 50 or v2["rejected"] != 10 or v2["grouped_out"] != 0:
         fail(f"حالة الميزانية الكاملة غلط: {v2}")
     # المحتجز: مقبول لكن مااتبعشش (سقف متجر/قسم) مايتحسبش فشل ولا يختفي
-    v3 = tracker.verify_tally(5, 5, 5, ["accepted"] * 5, 2, 1, 1)
+    v3 = tracker.verify_tally(pre_n=5, deduped_n=5, attempted_n=5, verdicts=["accepted"] * 5,
+                              sent_n=2, deferred_n=1, suppressed_n=1)
     if v3["held"] != 1:
         fail(f"المحتجز مش محسوب: {v3}")
     # الحُقن لازم تكون موجودة فعلاً في الكود
@@ -491,7 +495,7 @@ def check_verify_tally() -> None:
         fail("القبول مش بيسجل حكم التحقق")
     if 'cand["_v_verdict"] = "error"' not in src:
         fail("فشل التحقق مش بيسجل error — هيتحسب رفض")
-    if "VERIFY_DIAG.update(verify_tally(" not in src:
+    if "VERIFY_DIAG.update(verify_tally_from_scan(" not in src:
         fail("تجميع المرحلة الثانية مش متوصّل في المسحة")
 
 
@@ -517,11 +521,15 @@ def check_verify_reasons() -> None:
         fail("عدّاد معلوماتي اتحسب سبب نهائي")
     # (ج) مجموع الأسباب لازم يساوي عدد المرفوضين
     reasons = ["own_page_unreachable", "cheaper_on_google", "own_page_unreachable"]
-    v = tracker.verify_tally(10, 10, 5, ["rejected"] * 3 + ["accepted"] * 1 + ["error"] * 1, 1, 0, 0, reasons)
+    v = tracker.verify_tally(pre_n=10, deduped_n=10, attempted_n=5,
+                             verdicts=["rejected"] * 3 + ["accepted"] * 1 + ["error"] * 1,
+                             sent_n=1, deferred_n=0, suppressed_n=0, reasons=reasons)
     if sum(v["reasons"].values()) != v["rejected"]:
         fail(f"مجموع أسباب الرفض مش مطابق للمرفوضين: {v['reasons']} مقابل {v['rejected']}")
     # (د) المرشح اللي مالقاش سبب بيتحسب unrecorded بدل ما يختفي
-    v2 = tracker.verify_tally(5, 5, 2, ["rejected"] * 2, 0, 0, 0, ["unrecorded", "unrecorded"])
+    v2 = tracker.verify_tally(pre_n=5, deduped_n=5, attempted_n=2, verdicts=["rejected"] * 2,
+                              sent_n=0, deferred_n=0, suppressed_n=0,
+                              reasons=["unrecorded", "unrecorded"])
     if v2["reasons"].get("unrecorded") != 2:
         fail(f"unrecorded مش محسوب: {v2['reasons']}")
     # (هـ) الحُقن موجودة فعلاً في الكود
@@ -530,6 +538,37 @@ def check_verify_reasons() -> None:
         fail("سياق المرشح مش متوصّل في حلقة التحقق")
     if "reasons=dict" in src and "reasons" not in src:
         fail("أسباب المرحلة الثانية مش محفوظة")
+
+
+def check_verify_call_path() -> None:
+    """V52.73: لازم نجرّب **نقطة النداء الحقيقية** (verify_tally_from_scan) مش توقيع معاد كتابته،
+    ونداء الموضعي لازم يفشل عشان الترتيب ما يختلش تاني زي V52.72."""
+    pre = [{} for _ in range(12)]
+    deduped = [{} for _ in range(10)]
+    to_verify = [{"_v_verdict": "accepted"}] + [{"_v_verdict": "rejected", "_v_reason": "own_page_unreachable"}] * 4 + \
+                [{"_v_verdict": "rejected", "_v_reason": "cheaper_on_google"}] * 3 + [{"_v_verdict": "error"}]
+    v = tracker.verify_tally_from_scan(pre, deduped, to_verify, 1, 0, 0)
+    if v["attempted"] != 9 or v["accepted"] != 1 or v["rejected"] != 7 or v["error"] != 1:
+        fail(f"التجميع من المسار الحقيقي غلط: {v}")
+    if v["grouped_out"] != 2 or v["budget_cut"] != 1:
+        fail(f"مرحلة التقييم غلط من المسار الحقيقي: {v}")
+    if sum(v["reasons"].values()) != v["rejected"]:
+        fail(f"أسباب الرفض مش مطابقة من المسار الحقيقي: {v['reasons']} مقابل {v['rejected']}")
+    if v["sent"] + v["deferred"] + v["suppressed"] + v["held"] != v["accepted"]:
+        fail(f"الإرسال مش متجمع من المسار الحقيقي: {v}")
+    # النداء الموضعي ممنوع — الترتيب ما يختلش تاني
+    try:
+        tracker.verify_tally(12, 10, 9, [], 1, 0, 0)   # noqa
+    except TypeError:
+        pass
+    else:
+        fail("verify_tally بيقبل نداء موضعي — الترتيب ممكن يختل تاني")
+    # نقطة النداء الحقيقية لازم تكون هي المستخدمة في المسحة
+    src = open(tracker.__file__, encoding="utf-8").read()
+    if "verify_tally_from_scan(pre_candidates, deduped_pool, to_verify," not in src:
+        fail("المسحة مش بتستخدم verify_tally_from_scan")
+    if "tally_error" not in src:
+        fail("عطل التجميع مش بيتسجل — البلوك ممكن يفضل فاضي في صمت")
 
 
 def check_alert_wording() -> None:
@@ -929,6 +968,29 @@ def self_test() -> None:
             del FAILS[before:]
         finally:
             tracker.RejectCounter = real_cls
+        # اختبار سلبي لمسار التجميع: نرجّع نداء V52.72 الغلط (القوائم في مكان الأعداد)
+        real_from_scan = tracker.verify_tally_from_scan
+        def _bad_from_scan(pre_candidates, deduped_pool, to_verify, sent_n, deferred_n, suppressed_n):
+            verdicts = [c.get("_v_verdict") or "rejected" for c in to_verify]
+            reasons = [str(c.get("_v_reason") or "unrecorded") for c in to_verify
+                       if (c.get("_v_verdict") or "rejected") == "rejected"]
+            try:
+                return tracker.verify_tally(len(pre_candidates), len(deduped_pool), len(to_verify),
+                                            verdicts, reasons, sent_n, deferred_n, suppressed_n)
+            except TypeError:
+                return {"attempted": 0, "accepted": 0, "rejected": 0, "error": 0, "grouped_out": 0,
+                        "budget_cut": 0, "sent": 0, "deferred": 0, "suppressed": 0, "held": 0, "reasons": {}}
+        try:
+            tracker.verify_tally_from_scan = _bad_from_scan
+            before = len(FAILS)
+            print("SMOKE SELFTEST START — مسار التجميع لازم يفشل على نداء V52.72 الغلط")
+            check_verify_call_path()
+            if len(FAILS) == before:
+                print("SMOKE FAIL: مسار التجميع ما التقطش النداء الغلط — الفحص أعمى")
+                sys.exit(1)
+            del FAILS[before:]
+        finally:
+            tracker.verify_tally_from_scan = real_from_scan
         # اختبار سلبي للميزانية الموحّدة: نرجّع فلتر النهار القديم ولازم الفحص يفشل
         real_build = tracker.build_dynamic_stores
         def _old_hour_build(rules):
@@ -1034,6 +1096,7 @@ def main() -> None:
     check_alert_wording()
     check_verify_tally()
     check_verify_reasons()
+    check_verify_call_path()
     if tracker.EXP_AUDIT.get("ERROR_day_mode_not_applied"):
         fail(f"حارس الوضع سجل خطأ: {dict(tracker.EXP_AUDIT)}")
     if FAILS:

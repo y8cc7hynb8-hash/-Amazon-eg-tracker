@@ -4748,7 +4748,19 @@ class RejectCounter(Counter):
 VERIFY_DIAG: Counter = Counter()   # V52.71: المرحلة الثانية — من التقييم للتحقق للإرسال، بأرقام بتتجمع
 
 
-def verify_tally(pre_n: int, deduped_n: int, attempted_n: int, verdicts: list, sent_n: int,
+def verify_tally_from_scan(pre_candidates: list, deduped_pool: list, to_verify: list,
+                           sent_n: int, deferred_n: int, suppressed_n: int) -> dict:
+    """V52.73: نقطة النداء الحقيقية الوحيدة. بتبني القوائم من المرشحين وتنده verify_tally **بأسماء**،
+    فالترتيب ما يختلش زي ما حصل في V52.72 (القائمة دخلت مكان العدد ووقّعت التجميع كله)."""
+    verdicts = [c.get("_v_verdict") or "rejected" for c in to_verify]
+    reasons = [str(c.get("_v_reason") or "unrecorded") for c in to_verify
+               if (c.get("_v_verdict") or "rejected") == "rejected"]
+    return verify_tally(pre_n=len(pre_candidates), deduped_n=len(deduped_pool),
+                        attempted_n=len(to_verify), verdicts=verdicts, sent_n=sent_n,
+                        deferred_n=deferred_n, suppressed_n=suppressed_n, reasons=reasons)
+
+
+def verify_tally(*, pre_n: int, deduped_n: int, attempted_n: int, verdicts: list, sent_n: int,
                  deferred_n: int, suppressed_n: int, reasons: list = None) -> dict:
     """V52.71 (طلب main): فصل «خرج من التجميع» و«خرج بميزانية التحقق» عن «اتجرّب فعلًا»،
     وفصل المُرسل عن المُؤجَّل والمحجوب، عشان قطع الميزانية ما يبانش فشل.
@@ -6298,11 +6310,12 @@ def main() -> None:
         _deal_sent = sum(safe_int(dd.get("sent")) for dd in store_diag.values())
         _deferred = sum(safe_int(dd["reject_reasons"].get("carried_to_next_scan")) for dd in store_diag.values())
         _suppressed = sum(safe_int(dd["reject_reasons"].get("near_duplicate_suppressed")) for dd in store_diag.values())
-        VERIFY_DIAG.update(verify_tally(len(pre_candidates), len(deduped_pool), len(to_verify),
-                                        [c.get("_v_verdict") or "rejected" for c in to_verify],
-                                        [str(c.get("_v_reason") or "unrecorded") for c in to_verify
-                                         if (c.get("_v_verdict") or "rejected") == "rejected"],
-                                        _deal_sent, _deferred, _suppressed))
+        try:
+            VERIFY_DIAG.update(verify_tally_from_scan(pre_candidates, deduped_pool, to_verify,
+                                                      _deal_sent, _deferred, _suppressed))
+        except Exception as _vt:
+            VERIFY_DIAG["tally_error"] = 1   # V52.73: عطل التجميع يبان، ما يخليش البلوك فاضي في صمت
+            log(f"⚠ تجميع المرحلة الثانية: {type(_vt).__name__}")
         RejectCounter._ctx = None   # V52.72: بعد التجميع، مفيش مرشح مرتبط بأي عدّاد
 
         for st in stores:
