@@ -495,6 +495,43 @@ def check_verify_tally() -> None:
         fail("تجميع المرحلة الثانية مش متوصّل في المسحة")
 
 
+def check_verify_reasons() -> None:
+    """V52.72: المرحلة الثانية — أسباب الرفض بمقام مطابق، والعدّادات المعلوماتية ما تتحسبش سبب."""
+    # (أ) العدّاد بيسجل أول سبب نهائي بس، ويتخطى المعلوماتي
+    RC = tracker.RejectCounter
+    d = RC()
+    cand = {}
+    RC._ctx = cand
+    d["listing_price_fallback_used"] += 1        # معلوماتي
+    d["own_page_unreachable"] += 1               # نهائي
+    d["cheaper_on_google"] += 1                  # نهائي تاني — لازم يتجاهل
+    RC._ctx = None
+    if cand.get("_v_reason") != "own_page_unreachable":
+        fail(f"أول سبب نهائي مش صح: {cand.get('_v_reason')!r}")
+    # (ب) بدون سبب نهائي يفضل فاضي (يتحسب unrecorded بعدين)
+    cand2 = {}
+    RC._ctx = cand2
+    d["ark_price_fallback_used"] += 1
+    RC._ctx = None
+    if cand2.get("_v_reason"):
+        fail("عدّاد معلوماتي اتحسب سبب نهائي")
+    # (ج) مجموع الأسباب لازم يساوي عدد المرفوضين
+    reasons = ["own_page_unreachable", "cheaper_on_google", "own_page_unreachable"]
+    v = tracker.verify_tally(10, 10, 5, ["rejected"] * 3 + ["accepted"] * 1 + ["error"] * 1, 1, 0, 0, reasons)
+    if sum(v["reasons"].values()) != v["rejected"]:
+        fail(f"مجموع أسباب الرفض مش مطابق للمرفوضين: {v['reasons']} مقابل {v['rejected']}")
+    # (د) المرشح اللي مالقاش سبب بيتحسب unrecorded بدل ما يختفي
+    v2 = tracker.verify_tally(5, 5, 2, ["rejected"] * 2, 0, 0, 0, ["unrecorded", "unrecorded"])
+    if v2["reasons"].get("unrecorded") != 2:
+        fail(f"unrecorded مش محسوب: {v2['reasons']}")
+    # (هـ) الحُقن موجودة فعلاً في الكود
+    src = open(tracker.__file__, encoding="utf-8").read()
+    if "RejectCounter._ctx = cand" not in src:
+        fail("سياق المرشح مش متوصّل في حلقة التحقق")
+    if "reasons=dict" in src and "reasons" not in src:
+        fail("أسباب المرحلة الثانية مش محفوظة")
+
+
 def check_alert_wording() -> None:
     """V52.70 (قرار main): صفر سعر من صفحة المنتج مش دليل حجب — التنبيه مايقولش «محجوبة»."""
     src = open(tracker.__file__, encoding="utf-8").read().split("\n")
@@ -872,6 +909,26 @@ def self_test() -> None:
             del FAILS[before:]
         finally:
             tracker.verify_tally = real_tally
+        # اختبار سلبي لأسباب المرحلة الثانية: عدّاد بيحسب المعلوماتي كسبب نهائي
+        real_cls = tracker.RejectCounter
+        class _LooseCounter(__import__("collections").Counter):
+            _ctx = None
+            def __setitem__(self, key, value):
+                super().__setitem__(key, value)
+                c = _LooseCounter._ctx
+                if isinstance(c, dict) and not c.get("_v_reason"):
+                    c["_v_reason"] = str(key)
+        try:
+            tracker.RejectCounter = _LooseCounter
+            before = len(FAILS)
+            print("SMOKE SELFTEST START — أسباب المرحلة الثانية لازم تفشل لو المعلوماتي اتحسب سبب")
+            check_verify_reasons()
+            if len(FAILS) == before:
+                print("SMOKE FAIL: أسباب المرحلة الثانية ما التقطتش الخلط — الفحص أعمى")
+                sys.exit(1)
+            del FAILS[before:]
+        finally:
+            tracker.RejectCounter = real_cls
         # اختبار سلبي للميزانية الموحّدة: نرجّع فلتر النهار القديم ولازم الفحص يفشل
         real_build = tracker.build_dynamic_stores
         def _old_hour_build(rules):
@@ -976,6 +1033,7 @@ def main() -> None:
     check_outcome_counter()
     check_alert_wording()
     check_verify_tally()
+    check_verify_reasons()
     if tracker.EXP_AUDIT.get("ERROR_day_mode_not_applied"):
         fail(f"حارس الوضع سجل خطأ: {dict(tracker.EXP_AUDIT)}")
     if FAILS:

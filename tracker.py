@@ -4722,11 +4722,34 @@ def _tg_leads(rules: dict) -> Dict[str, List[str]]:
     return out
 
 
+# V52.72: أسباب الرفض النهائية في مرحلة التحقق (العدّادات المعلوماتية زي fallback_used و mp_ مستثناة).
+VERIFY_TERMINAL_REASONS = frozenset({
+    "fb_n/a_not_amazon_noon_exact", "fb_n/a_no_store_offer_on_ark", "fb_n/a_price_gap_over_2pct",
+    "listing_fb_title_too_short", "own_page_unreachable", "page_unreachable_to_possible",
+    "price_increased_since_scan", "cheaper_on_google", "caught_cheaper_on_competitor_live",
+    "ark_disc_page_model_mismatch", "ark_disc_not_confirmed", "unverified_discount_rejected",
+    "model_avg_to_possible", "strike_only_to_possible", "carried_price_unconfirmed",
+    "near_duplicate_suppressed", "low_product_rating", "below_min_price",
+})
+
+
+class RejectCounter(Counter):
+    """V52.72: عدّاد أسباب الرفض، وبيعرف كمان أول سبب **نهائي** للمرشح اللي بيتحقق منه دلوقتي.
+    السبب الأول النهائي هو اللي بيتحسب في reasons المرحلة الثانية؛ العدّادات المعلوماتية بتتخطى."""
+    _ctx = None
+
+    def __setitem__(self, key, value):
+        super().__setitem__(key, value)
+        c = RejectCounter._ctx
+        if isinstance(c, dict) and not c.get("_v_reason") and str(key) in VERIFY_TERMINAL_REASONS:
+            c["_v_reason"] = str(key)
+
+
 VERIFY_DIAG: Counter = Counter()   # V52.71: المرحلة الثانية — من التقييم للتحقق للإرسال، بأرقام بتتجمع
 
 
 def verify_tally(pre_n: int, deduped_n: int, attempted_n: int, verdicts: list, sent_n: int,
-                 deferred_n: int, suppressed_n: int) -> dict:
+                 deferred_n: int, suppressed_n: int, reasons: list = None) -> dict:
     """V52.71 (طلب main): فصل «خرج من التجميع» و«خرج بميزانية التحقق» عن «اتجرّب فعلًا»،
     وفصل المُرسل عن المُؤجَّل والمحجوب، عشان قطع الميزانية ما يبانش فشل.
     كل مجموعة تتجمع على أصلها: التقييم = الثلاثة، المحاولات = accepted+rejected+error،
@@ -4746,6 +4769,7 @@ def verify_tally(pre_n: int, deduped_n: int, attempted_n: int, verdicts: list, s
         "deferred": deferred_n,
         "suppressed": suppressed_n,
         "held": held,
+        "reasons": dict(Counter(reasons or [])),
     }
 
 
@@ -5601,7 +5625,7 @@ def main() -> None:
         store_diag = {
             st["id"]: {
                 "opened": False, "raw": 0, "unique": 0, "exact_models": 0,
-                "cross_matched": 0, "accepted": 0, "sent": 0, "reject_reasons": Counter(),
+                "cross_matched": 0, "accepted": 0, "sent": 0, "reject_reasons": RejectCounter(),
                 "evaluated": 0, "outcome": Counter()   # V52.69: مقام صادق لأسباب الرفض
             }
             for st in stores
@@ -6107,9 +6131,11 @@ def main() -> None:
         with concurrent.futures.ThreadPoolExecutor(max_workers=VERIFY_WORKERS) as v_exec:
             future_to_cand = {v_exec.submit(_full_verify, c): c for c in to_verify}
             for fut in concurrent.futures.as_completed(future_to_cand):
+                RejectCounter._ctx = None
                 cand = future_to_cand[fut]
                 sid = cand["sid"]
                 diag = store_diag[sid]
+                RejectCounter._ctx = cand   # V52.72: أول سبب نهائي للمرشح ده
                 try:
                     own_p, own_old_p, live_p, live_st, live_link, google_p, key_matched, ark_p, ark_st = fut.result()
                 except Exception:
@@ -6274,7 +6300,10 @@ def main() -> None:
         _suppressed = sum(safe_int(dd["reject_reasons"].get("near_duplicate_suppressed")) for dd in store_diag.values())
         VERIFY_DIAG.update(verify_tally(len(pre_candidates), len(deduped_pool), len(to_verify),
                                         [c.get("_v_verdict") or "rejected" for c in to_verify],
+                                        [str(c.get("_v_reason") or "unrecorded") for c in to_verify
+                                         if (c.get("_v_verdict") or "rejected") == "rejected"],
                                         _deal_sent, _deferred, _suppressed))
+        RejectCounter._ctx = None   # V52.72: بعد التجميع، مفيش مرشح مرتبط بأي عدّاد
 
         for st in stores:
             d = store_diag[st["id"]]
