@@ -3442,18 +3442,29 @@ def creators_get_price(asin: str) -> Tuple[int, int]:
         return (0, 0)
 
 
+# V52.75: سبب إن عرض متجرنا مش موجود في «أرخص فين» — قياس فقط، مفيش تغيير في أي قرار.
+ARK_OWN_WHY = {"r": ""}
+
+
 def _ark_own_offer_price(it: dict) -> int:
     """سعر عرض المتجر نفسه (متوفر) في «أرخص فين» لنفس الموديل بمطابقة هوية صارمة. 0 إن لم يوجد/فشل. للموبيلات فقط (V47.0)."""
-    if not it.get("exact_model") or not _is_ark_compare_cat(it.get("category", ""), it.get("title", "")):
+    if not it.get("exact_model"):
+        ARK_OWN_WHY["r"] = "not_exact_model"
+        return 0
+    if not _is_ark_compare_cat(it.get("category", ""), it.get("title", "")):
+        ARK_OWN_WHY["r"] = "not_compare_cat"
         return 0
     q = (it.get("search_query") or "").strip()
     if len(q) < 5:
+        ARK_OWN_WHY["r"] = "query_short"
         return 0
     ckey = it.get("variant_key", q)
     res = _ARK_MKT_CACHE.get(ckey)
+    _cached = res is not None
     if res is None:
         res = _ark_get_json("https://arkhasfeen.com/api/search?q=" + urllib.parse.quote_plus(q))
         if res is None:
+            ARK_OWN_WHY["r"] = "request_failed"
             return 0
         _ARK_MKT_CACHE[ckey] = res
     cand_keys = set(it.get("lookup_keys", []))
@@ -3474,6 +3485,7 @@ def _ark_own_offer_price(it: dict) -> int:
                     best = op
         if best:
             return best
+    ARK_OWN_WHY["r"] = "cached_no_offer" if _cached else "looked_no_offer"
     return 0
 
 
@@ -6193,11 +6205,14 @@ def main() -> None:
                     if not (cand.get("canonical_seller") in ("amazon", "noon") and cand.get("exact_model")):
                         diag["reject_reasons"]["fb_n/a_not_amazon_noon_exact"] += 1
                     else:
+                        ARK_OWN_WHY["r"] = ""   # V52.75
                         _mine_ark = safe_int((cand.get("ark_disc") or {}).get("mine")) or _ark_own_offer_price(cand)
                         _mine = _mine_ark or _lowqta_own_price(cand)   # V48.1: بديل «لقطة» عند غياب أرخص فين
                         if _mine <= 0:
                             diag["reject_reasons"]["fb_n/a_no_store_offer_on_ark"] += 1
                             measure_no_offer(cand, MODEL_PRICE_IDX)   # V52.74: قياس فقط
+                            MDL_NOOFFER_DIAG["why_" + (ARK_OWN_WHY["r"] or "unknown")] += 1   # V52.75
+                            MDL_NOOFFER_DIAG["why_lowqta_" + ("paused" if LQ_PAUSE["until"] > time.time() else "zero")] += 1
                         elif abs(_mine - cand["price"]) > cand["price"] * 0.02:
                             diag["reject_reasons"]["fb_n/a_price_gap_over_2pct"] += 1
                         else:

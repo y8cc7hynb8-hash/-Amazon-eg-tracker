@@ -571,6 +571,34 @@ def check_verify_call_path() -> None:
         fail("عطل التجميع مش بيتسجل — البلوك ممكن يفضل فاضي في صمت")
 
 
+def check_ark_own_why() -> None:
+    """V52.75: سبب إن عرض متجرنا مش موجود — لازم يتسجل بدقة، مش كله تحت اسم واحد."""
+    real_get = tracker._ark_get_json
+    try:
+        cases = [
+            ({"exact_model": False}, "not_exact_model"),
+            ({"exact_model": True, "category": "GROC", "title": "قهوة", "search_query": "coffee 200g"}, "not_compare_cat"),
+            ({"exact_model": True, "category": "MOB", "title": "Samsung Galaxy A15", "search_query": "a15"}, "query_short"),
+        ]
+        for cand, want in cases:
+            tracker.ARK_OWN_WHY["r"] = ""
+            tracker._ark_own_offer_price(dict(cand))
+            if tracker.ARK_OWN_WHY["r"] != want:
+                fail(f"سبب عدم البحث غلط: متوقع {want} وطلع {tracker.ARK_OWN_WHY['r']!r}")
+        tracker._ark_get_json = lambda u: None
+        tracker.ARK_OWN_WHY["r"] = ""
+        tracker._ark_own_offer_price({"exact_model": True, "category": "MOB", "title": "Samsung Galaxy A15 128GB",
+                                      "search_query": "Samsung Galaxy A15 128GB", "variant_key": "MOB|samsung|a15smoke",
+                                      "canonical_seller": "amazon"})
+        if tracker.ARK_OWN_WHY["r"] != "request_failed":
+            fail(f"فشل الطلب مش متسجل: {tracker.ARK_OWN_WHY['r']!r}")
+    finally:
+        tracker._ark_get_json = real_get
+    src = open(tracker.__file__, encoding="utf-8").read()
+    if 'MDL_NOOFFER_DIAG["why_" + (ARK_OWN_WHY["r"] or "unknown")]' not in src:
+        fail("أسباب عدم البحث مش متسجلة في stats")
+
+
 def check_no_offer_measure() -> None:
     """V52.74: قياس «مفيش عرض مستقل» — تغطية فهرسنا + هل أرخص فين عنده منتجات أصلًا."""
     idx = {"vkA": [["noon", 100, 1, "l"], ["2b", 110, 1, "l"]], "vkB": [["noon", 100, 1, "l"]]}
@@ -1047,6 +1075,19 @@ def self_test() -> None:
             del FAILS[before:]
         finally:
             tracker.measure_no_offer = real_measure
+        # اختبار سلبي لأسباب عدم البحث: نخلي الدالة ترجع صفر بلا سبب
+        real_fn = tracker._ark_own_offer_price
+        try:
+            tracker._ark_own_offer_price = lambda it: 0
+            before = len(FAILS)
+            print("SMOKE SELFTEST START — أسباب عدم البحث لازم تفشل لو الدالة بقت صامتة")
+            check_ark_own_why()
+            if len(FAILS) == before:
+                print("SMOKE FAIL: أسباب عدم البحث ما التقطتش الصمت — الفحص أعمى")
+                sys.exit(1)
+            del FAILS[before:]
+        finally:
+            tracker._ark_own_offer_price = real_fn
         # اختبار سلبي للميزانية الموحّدة: نرجّع فلتر النهار القديم ولازم الفحص يفشل
         real_build = tracker.build_dynamic_stores
         def _old_hour_build(rules):
@@ -1154,6 +1195,7 @@ def main() -> None:
     check_verify_reasons()
     check_verify_call_path()
     check_no_offer_measure()
+    check_ark_own_why()
     if tracker.EXP_AUDIT.get("ERROR_day_mode_not_applied"):
         fail(f"حارس الوضع سجل خطأ: {dict(tracker.EXP_AUDIT)}")
     if FAILS:
