@@ -1317,6 +1317,73 @@ def check_seasonal_layer() -> None:
 
 
 
+def check_history_and_canon_fixes() -> None:
+    """حفظ vk/st في sanitize_history + توحيد اسم كايرو سيلز في get_canonical_store_id و sanitize_market_index."""
+    now = 1_800_000_000
+    raw_h = {"https://www.amazon.eg/dp/b0test": {"pts": [[now - 86400, 1000]], "ts": now, "vk": "MOB|samsung|a55", "st": "كايرو سيلز (Cairo Sales)"}}
+    rt_h = tracker.sanitize_history(raw_h, now)
+    rec = rt_h.get("https://www.amazon.eg/dp/b0test") or {}
+    if rec.get("vk") != "MOB|samsung|a55":
+        fail(f"sanitize_history ضيّع vk (رجع {rec.get('vk')!r}) — MODEL_PRICE_IDX هيبقى فاضي")
+    if rec.get("st") != "cairosales":
+        fail(f"sanitize_history ماوحّدش st لكايرو سيلز (رجع {rec.get('st')!r})")
+
+    for label in ("كايرو سيلز (Cairo Sales)", "كايرو سيلز (cai", "Cairo Sales", "cairosales"):
+        if tracker.get_canonical_store_id(label) != "cairosales":
+            fail(f"get_canonical_store_id({label!r}) رجّع {tracker.get_canonical_store_id(label)!r} بدل 'cairosales'")
+
+    mi = tracker.sanitize_market_index({"TV|samsung|s90h": {"كايرو سيلز (cai": [180000, now - 100, "https://cairosales.com/old"], "cairosales": [175000, now - 10, "https://cairosales.com/new"]}}, now)
+    bucket = mi.get("TV|samsung|s90h") or {}
+    if list(bucket.keys()) != ["cairosales"] or bucket["cairosales"][0] != 175000:
+        fail(f"sanitize_market_index مادمجش مفاتيح كايرو سيلز صح: {bucket}")
+
+
+def check_category_identity_fixes() -> None:
+    """تصحيح تصنيفات TV/TOOLS الملوّثة: غسالة بشاشة ليد، موبايل بشاشة، واقي شاشة، مكنسة بوش، أقراص فيري."""
+    cases = [
+        ("بيكو غسالة أطباق 14 فرد 60سم شاشة ليد", "TV", "APPL"),
+        ("موبايل جالاكسي A37 5G من سامسونج شاشة 6.9 بوصة 256GB", "TV", "MOB"),
+        ("واقي شاشة سامسونج جالاكسي S24 بلس زجاج مقوى", "TV", "GEN"),
+        ("شاشة حماية أمامية زجاج لموبايل سامسونج جالاكسي", "MOB", "GEN"),
+        ("بوش مكنسة كهربائية برو هايجينيك 2200 واط", "TOOLS", "APPL"),
+        ("أقراص غسالة الصحون فيري بالليمون 80 قطعة", "TOOLS", "GROC"),
+        ("سامسونج شاشة تلفزيون 55 بوصة 4K سمارت", "", "TV"),
+        ("Apple iPad Pro 13 inch 512GB", "TV", "MOB"),
+    ]
+    for title, hint, want in cases:
+        got = tracker.analyze_product_identity(title, hint).get("category")
+        if got != want:
+            fail(f"تصنيف غلط لـ {title!r} (hint={hint!r}): طلع {got!r} بدل {want!r}")
+
+
+def check_watchlist_main_dedup() -> None:
+    """منع تكرار إرسال نفس الرابط بين قائمة المتابعة (w-hash) والمسح العادي."""
+    src = open(tracker.__file__, encoding="utf-8").read()
+    if 'prev_sent = state.get(deal_hash) or state.get("w" + deal_hash[:15])' not in src:
+        fail("المسح العادي مش بيفحص مفتاح قائمة المتابعة (w-hash) — نفس المنتج هيتبعت مرتين")
+    if 'wh[1:] + "x"' in src:
+        fail("فحص wh[1:] + 'x' الميت لسه موجود في _watchlist_run")
+
+
+def check_site_export_compact() -> None:
+    """تصدير docs/data.json بدون تكرار مصفوفة possible + إضافة ts/price لعناصر compare."""
+    import site_export
+    now = 1_800_000_000
+    poss = {
+        "k1": {"link": "https://www.amazon.eg/dp/B0A", "title": "منتج 1", "price": 1000, "ts": now - 60, "why": "السعر القديم مشكوك"},
+        "k2": {"link": "https://www.noon.com/p/N1/p/", "title": "منتج 2", "price": 2000, "ts": now - 120, "why": "من غير مرجع من عندنا"},
+    }
+    mi = {"MOB|samsung|a55": {"amazon": [15000, now - 100, "https://a", "Samsung A55"], "noon": [18000, now - 200, "https://n", "Samsung A55"]}}
+    out = site_export.build_site_data({}, {}, mi, poss, now)
+    if "possible" in out:
+        fail("build_site_data لسه بيكرر مصفوفة possible بجانب السلال الثلاث")
+    total_buckets = len(out["collecting"]) + len(out["inflated"]) + len(out["review"])
+    if total_buckets != out["possible_count"] or total_buckets != 2:
+        fail(f"مجموع السلال مش مطابق لـ possible_count: {total_buckets} مقابل {out.get('possible_count')}")
+    if not out["compare"] or not out["compare"][0].get("ts") or not out["compare"][0].get("price"):
+        fail(f"عناصر compare ناقصها ts/price للفرز: {out.get('compare')}")
+
+
 def main() -> None:
     _m, day_n = check(10, "uniform")
     _m2, night_n = check(23, "uniform")
@@ -1349,6 +1416,10 @@ def main() -> None:
     check_ark_own_why()
     check_page_budget()
     check_seasonal_layer()
+    check_history_and_canon_fixes()
+    check_category_identity_fixes()
+    check_watchlist_main_dedup()
+    check_site_export_compact()
     if tracker.EXP_AUDIT.get("ERROR_day_mode_not_applied"):
         fail(f"حارس الوضع سجل خطأ: {dict(tracker.EXP_AUDIT)}")
     if FAILS:
