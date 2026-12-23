@@ -4745,6 +4745,39 @@ class RejectCounter(Counter):
             c["_v_reason"] = str(key)
 
 
+MDL_NOOFFER_DIAG: Counter = Counter()   # V52.74: قياس فقط — ليه «مفيش عرض مستقل للموديل»
+
+
+def measure_no_offer(cand: dict, idx: dict = None) -> None:
+    """V52.74 (قياس فقط، مفيش أي تغيير في السلوك أو في معيار التحقق):
+    - تغطية فهرسنا: index_missing / index_1store / index_2plus / no_variant_key
+    - هل أرخص فين عنده منتجات أصلًا: ark_no_lookup / ark_absent / ark_products_no_own
+    (ark_products_no_own = فيه منتجات بس مفيش عرض لمتجرنا ⇒ مطابقة فشلت، مش السوق فاضي)."""
+    try:
+        vk = str(cand.get("variant_key") or "")
+        if not vk:
+            MDL_NOOFFER_DIAG["no_variant_key"] += 1
+        else:
+            rows = (idx or {}).get(vk) or []
+            stores = {r[0] for r in rows if r and r[0]}
+            if not rows:
+                MDL_NOOFFER_DIAG["index_missing"] += 1
+            elif len(stores) <= 1:
+                MDL_NOOFFER_DIAG["index_1store"] += 1
+            else:
+                MDL_NOOFFER_DIAG["index_2plus"] += 1
+        ckey = str(cand.get("variant_key") or cand.get("search_query") or "")
+        res = _ARK_MKT_CACHE.get(ckey)
+        if res is None:
+            MDL_NOOFFER_DIAG["ark_no_lookup"] += 1
+        elif not (res.get("products") or []):
+            MDL_NOOFFER_DIAG["ark_absent"] += 1
+        else:
+            MDL_NOOFFER_DIAG["ark_products_no_own"] += 1
+    except Exception:
+        MDL_NOOFFER_DIAG["measure_err"] += 1
+
+
 VERIFY_DIAG: Counter = Counter()   # V52.71: المرحلة الثانية — من التقييم للتحقق للإرسال، بأرقام بتتجمع
 
 
@@ -5584,6 +5617,7 @@ def main() -> None:
     total_sent = 0
     SEND_BUDGET["left"] = SEND_CAP_PER_SCAN   # V52.64: سقف الإرسال لكل مسحة
     VERIFY_DIAG.clear()   # V52.71
+    MDL_NOOFFER_DIAG.clear()   # V52.74
     fake_caught_this_run = 0
     google_caught_this_run = 0
     live_verified_wins = 0
@@ -6163,6 +6197,7 @@ def main() -> None:
                         _mine = _mine_ark or _lowqta_own_price(cand)   # V48.1: بديل «لقطة» عند غياب أرخص فين
                         if _mine <= 0:
                             diag["reject_reasons"]["fb_n/a_no_store_offer_on_ark"] += 1
+                            measure_no_offer(cand, MODEL_PRICE_IDX)   # V52.74: قياس فقط
                         elif abs(_mine - cand["price"]) > cand["price"] * 0.02:
                             diag["reject_reasons"]["fb_n/a_price_gap_over_2pct"] += 1
                         else:
@@ -6421,7 +6456,7 @@ def main() -> None:
                                   "outcome": outcome_snapshot(d_),
                                   "fetch_fail": dict(FETCH_FAIL.get(sid_, {})),
                                   "backoff_s": round(BOT_BACKOFF.get(sid_, 0), 1)} for sid_, d_ in store_diag.items()},
-                "ark_discovery": dict(ARK_DISC_DIAG), "tg_leads": dict(TG_LEAD_DIAG), "ark_oracle": dict(ARK_ORACLE_DIAG), "watch": dict(WATCH_DIAG), "exp": {"mode": str(rules.get("exp_mode") or ""), "paced": bool(rules.get("exp_paced_applied")), "depth": bool(rules.get("exp_depth_applied")), "req_paced": bool(rules.get("exp_paced_req")), "req_depth": bool(rules.get("exp_depth_req")), "audit": dict(EXP_AUDIT)}, "comp_lookup": dict(COMP_LOOKUP_DIAG), "friendsite": dict(FRIENDSITE_DIAG), "model_median": dict(MODEL_MEDIAN_DIAG), "amz_pages": dict(AMZ_PAGE_DIAG), "amz_hours": dict(AMZ_HOUR_DIAG), "verify": dict(VERIFY_DIAG), "send_carry": {"cap": SEND_CAP_PER_SCAN, "depth": len(rules.get("send_carry") or []), "left": safe_int(SEND_BUDGET.get("left")), **dict(CARRY_DIAG)}, "impact": dict(rules.get("impact") or {}), "noon_rating": dict(NOON_RATING_DIAG), "browser": dict(BROWSER_DIAG), "browser_used": _BROWSER.get("which", ""),
+                "ark_discovery": dict(ARK_DISC_DIAG), "tg_leads": dict(TG_LEAD_DIAG), "ark_oracle": dict(ARK_ORACLE_DIAG), "watch": dict(WATCH_DIAG), "exp": {"mode": str(rules.get("exp_mode") or ""), "paced": bool(rules.get("exp_paced_applied")), "depth": bool(rules.get("exp_depth_applied")), "req_paced": bool(rules.get("exp_paced_req")), "req_depth": bool(rules.get("exp_depth_req")), "audit": dict(EXP_AUDIT)}, "comp_lookup": dict(COMP_LOOKUP_DIAG), "friendsite": dict(FRIENDSITE_DIAG), "model_median": dict(MODEL_MEDIAN_DIAG), "amz_pages": dict(AMZ_PAGE_DIAG), "amz_hours": dict(AMZ_HOUR_DIAG), "verify": dict(VERIFY_DIAG), "mdl_nooffer": dict(MDL_NOOFFER_DIAG), "send_carry": {"cap": SEND_CAP_PER_SCAN, "depth": len(rules.get("send_carry") or []), "left": safe_int(SEND_BUDGET.get("left")), **dict(CARRY_DIAG)}, "impact": dict(rules.get("impact") or {}), "noon_rating": dict(NOON_RATING_DIAG), "browser": dict(BROWSER_DIAG), "browser_used": _BROWSER.get("which", ""),
                 "lowqta": dict(LQ_DIAG),
                 "by_cat": dict(CAT_DIAG),
                 "kw_raw": dict(KW_RAW),

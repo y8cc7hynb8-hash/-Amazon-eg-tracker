@@ -571,6 +571,47 @@ def check_verify_call_path() -> None:
         fail("عطل التجميع مش بيتسجل — البلوك ممكن يفضل فاضي في صمت")
 
 
+def check_no_offer_measure() -> None:
+    """V52.74: قياس «مفيش عرض مستقل» — تغطية فهرسنا + هل أرخص فين عنده منتجات أصلًا."""
+    idx = {"vkA": [["noon", 100, 1, "l"], ["2b", 110, 1, "l"]], "vkB": [["noon", 100, 1, "l"]]}
+    cache = {"vkA": {"products": [{"name": "x"}]}, "vkB": {"products": []}}
+    real_cache = dict(tracker._ARK_MKT_CACHE)
+    tracker.MDL_NOOFFER_DIAG.clear()
+    try:
+        tracker._ARK_MKT_CACHE.clear()
+        tracker._ARK_MKT_CACHE.update(cache)
+        tracker.measure_no_offer({"variant_key": "vkA"}, idx)
+        tracker.measure_no_offer({"variant_key": "vkB"}, idx)
+        tracker.measure_no_offer({"variant_key": "vkC"}, idx)
+        tracker.measure_no_offer({"title": "no key"}, idx)
+        d = tracker.MDL_NOOFFER_DIAG
+        if d.get("index_2plus") != 1:
+            fail(f"تغطية متجرين مش متحسوبة: {dict(d)}")
+        if d.get("index_1store") != 1:
+            fail(f"تغطية متجر واحد مش متحسوبة: {dict(d)}")
+        if d.get("index_missing") != 1:
+            fail(f"غياب الموديل من الفهرس مش محسوب: {dict(d)}")
+        if d.get("no_variant_key") != 1:
+            fail(f"غياب مفتاح الموديل مش محسوب: {dict(d)}")
+        if d.get("ark_products_no_own") != 1:
+            fail(f"«فيه منتجات بس مفيش عرض لمتجرنا» مش محسوب: {dict(d)}")
+        if d.get("ark_absent") != 1:
+            fail(f"«مفيش منتجات عند أرخص فين» مش محسوب: {dict(d)}")
+        if d.get("ark_no_lookup") != 2:
+            fail(f"«مفيش محاولة بحث» مش محسوب: {dict(d)}")
+        if d.get("measure_err"):
+            fail(f"القياس وقع في استثناء: {dict(d)}")
+    finally:
+        tracker._ARK_MKT_CACHE.clear()
+        tracker._ARK_MKT_CACHE.update(real_cache)
+    # القياس متوصّل في مكان الرفض ومحفوظ في stats
+    src = open(tracker.__file__, encoding="utf-8").read()
+    if "measure_no_offer(cand, MODEL_PRICE_IDX)" not in src:
+        fail("القياس مش متوصّل في مكان رفض «مفيش عرض»")
+    if '"mdl_nooffer": dict(MDL_NOOFFER_DIAG)' not in src:
+        fail("نتيجة القياس مش محفوظة في stats")
+
+
 def check_alert_wording() -> None:
     """V52.70 (قرار main): صفر سعر من صفحة المنتج مش دليل حجب — التنبيه مايقولش «محجوبة»."""
     src = open(tracker.__file__, encoding="utf-8").read().split("\n")
@@ -991,6 +1032,21 @@ def self_test() -> None:
             del FAILS[before:]
         finally:
             tracker.verify_tally_from_scan = real_from_scan
+        # اختبار سلبي لقياس «مفيش عرض»: نسخة بتحسب كل حاجة index_missing
+        real_measure = tracker.measure_no_offer
+        def _blind_measure(cand, idx=None):
+            tracker.MDL_NOOFFER_DIAG["index_missing"] += 1
+        try:
+            tracker.measure_no_offer = _blind_measure
+            before = len(FAILS)
+            print("SMOKE SELFTEST START — قياس «مفيش عرض» لازم يفشل لو بقى أعمى")
+            check_no_offer_measure()
+            if len(FAILS) == before:
+                print("SMOKE FAIL: قياس «مفيش عرض» ما التقطش العمى — الفحص أعمى")
+                sys.exit(1)
+            del FAILS[before:]
+        finally:
+            tracker.measure_no_offer = real_measure
         # اختبار سلبي للميزانية الموحّدة: نرجّع فلتر النهار القديم ولازم الفحص يفشل
         real_build = tracker.build_dynamic_stores
         def _old_hour_build(rules):
@@ -1097,6 +1153,7 @@ def main() -> None:
     check_verify_tally()
     check_verify_reasons()
     check_verify_call_path()
+    check_no_offer_measure()
     if tracker.EXP_AUDIT.get("ERROR_day_mode_not_applied"):
         fail(f"حارس الوضع سجل خطأ: {dict(tracker.EXP_AUDIT)}")
     if FAILS:
