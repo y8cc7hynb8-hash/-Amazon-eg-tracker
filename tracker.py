@@ -1854,6 +1854,7 @@ AMZ_BLOCK_MODE_AFTER = 12  # V52.2: after 12 consecutive rejections enter econom
 AMZ_BUDGET_HIGH_PRESSURE = float(os.environ.get("AMZ_BUDGET_HIGH_PRESSURE", 3.5))   # قياس حقيقي ليلي: 111 حجب على 28 صفحة نجحت = 3.96
 AMZ_BUDGET_LOW_PRESSURE = float(os.environ.get("AMZ_BUDGET_LOW_PRESSURE", 2.5))
 AMZ_BUDGET_CRITICAL_PRESSURE = float(os.environ.get("AMZ_BUDGET_CRITICAL_PRESSURE", 10.0))
+AMZ_LOW_SECOND_PAGES = int(os.environ.get("AMZ_LOW_SECOND_PAGES", 2))   # V52.77: في وضع الضغط العالي، الصفحة التانية لأعلى قسمين عائدًا بس
 AMZ_PACE_SECONDS = float(os.environ.get("AMZ_PACE_SECONDS", 45))   # V52.43: تجربة التقطير — فاصل بين تسليم طلبات أمازون
 # V52.44: حارس «الوضع اللي اتنفذ فعلًا» — أي تجربة/وضع لازم يتسجل من مسار الكود اللي اشتغل،
 # وأي تعارض بين المطلوب والمُنفّذ يظهر كخطأ صريح في stats، مش يعدّي كأنه افتراضي.
@@ -5052,23 +5053,29 @@ def build_dynamic_stores(rules: dict) -> List[dict]:
             (f"https://www.amazon.eg/s?rh=p_n_deal_type%3A26901098031&s={amz_sort}&page={_tp2}&language=ar_AE", "GEN", "amz_today_deals"),
         ]
 
+    # V52.77 (تحليل 23 ديسمبر): ميزانية صفحات أمازون تروح للصفحات اللي بترجّع فعلًا.
+    # القياس: شهر كامل (25 نوفمبر - 23 ديسمبر، 968,340 منتجًا)، تنبيه لكل 1,000 منتج:
+    #   PERF 3.2 | FASH 2.8 | GROC 2.0 | WATCH 1.9 | LAP 1.3 | APPL 1.3 | TOOLS 1.0 | MOB 0.7 | TV 0.6
+    # وصفحتان رجّعتا صفر منتج في 435 محاولة (amz_appl_wf 225 محاولة/0 منتج، amz_watch_wf 210/0) فاتشالتا.
+    # الترتيب بقى بالأعلى عائدًا أولًا، فوضع «الحد الأدنى» (3 صفحات) ياخد بيرفيوم/فاشن/بقالة
+    # بدل إلكترونيات/كمبيوتر/مطبخ — نفس عدد الطلبات بالظبط، صفحات مختلفة.
     amz_cat_bases = [
-        ("amz_elec_wf", "https://www.amazon.eg/s?i=electronics&rh=p_n_deal_type%3A26901098031", "MOB"),
-        ("amz_comp_wf", "https://www.amazon.eg/s?i=computers&rh=p_n_deal_type%3A26901098031", "LAP"),
-        ("amz_kit_wf", "https://www.amazon.eg/s?i=kitchen&rh=p_n_deal_type%3A26901098031", "APPL"),
-        ("amz_appl_wf", "https://www.amazon.eg/s?i=appliances&rh=p_n_pct-off-with-tax%3A15-", "APPL"),
-        ("amz_groc_wf", "https://www.amazon.eg/s?i=grocery&rh=p_n_deal_type%3A26901098031", "GROC"),
         ("amz_perf_wf", "https://www.amazon.eg/s?i=beauty&rh=p_n_deal_type%3A26901098031", "PERF"),
         ("amz_fash_wf", "https://www.amazon.eg/s?i=fashion&rh=p_n_deal_type%3A26901098031", "FASH"),
-        ("amz_watch_wf", "https://www.amazon.eg/s?i=fashion&bbn=21833215031&rh=p_n_pct-off-with-tax%3A15-", "WATCH"),
-        ("amz_tools_wf", "https://www.amazon.eg/s?i=hi&rh=p_n_deal_type%3A26901098031", "TOOLS")
+        ("amz_groc_wf", "https://www.amazon.eg/s?i=grocery&rh=p_n_deal_type%3A26901098031", "GROC"),
+        ("amz_kit_wf", "https://www.amazon.eg/s?i=kitchen&rh=p_n_deal_type%3A26901098031", "APPL"),
+        ("amz_tools_wf", "https://www.amazon.eg/s?i=hi&rh=p_n_deal_type%3A26901098031", "TOOLS"),
+        ("amz_comp_wf", "https://www.amazon.eg/s?i=computers&rh=p_n_deal_type%3A26901098031", "LAP"),
+        ("amz_elec_wf", "https://www.amazon.eg/s?i=electronics&rh=p_n_deal_type%3A26901098031", "MOB")
     ]
     for _ci, (c_key, base_u, cat_code) in enumerate(amz_cat_bases):
         if _amz_min and _ci >= 3:
             continue
         p1, p2 = _next_page_bounded(cursors, c_key, max_page=12)   # V51.6: كان 7
         amazon_urls.append((f"{base_u}&s={amz_sort}&page={p1}&language=ar_AE", cat_code, c_key))
-        if not _amz_low:   # V52.6: الصفحة الثانية تُترك في وضع الضغط العالي
+        # V52.6: الصفحة الثانية تُترك في وضع الضغط العالي — V52.77: إلا لأعلى قسمين عائدًا،
+        # بدل الصفحتين الميتتين اللي اتشالوا. عدد صفحات الأقسام زي ما هو: 3 / 9 / 14.
+        if (not _amz_low) or ((not _amz_min) and _ci < AMZ_LOW_SECOND_PAGES):
             amazon_urls.append((f"{base_u}&s=featured&page={p2}&language=ar_AE", cat_code, c_key))
 
     _kw_items = list(SINGLE_KEYWORD_POOLS.items())
@@ -6164,6 +6171,10 @@ def main() -> None:
                     sent_variant_in_run.add(vk)
                 store_sent_counts[sid] += 1
                 store_diag[sid]["sent"] += 1
+                if sid == "amazon":
+                    # V52.77: عائد كل صفحة أمازون بالتنبيهات، مش بالمنتجات بس — القرار الجاي عن توزيع
+                    # الطلبات لازم يبقى على الرقم ده مش على استنتاج من تصنيف المنتج
+                    AMZ_PAGE_DIAG["sent|" + (str(it.get("kw") or "?"))] += 1
                 _run_sent.append({"sid": sid, "price": safe_int(it.get("price")), "ref_price": safe_int(it.get("ref_price")),
                                   "brand": it.get("brand"), "title": it.get("title"), "link": it.get("link")})
                 if sid == "friendsite":

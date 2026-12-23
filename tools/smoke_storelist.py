@@ -1168,6 +1168,50 @@ def self_test() -> None:
         tracker.build_dynamic_stores = real
 
 
+def check_page_budget() -> None:
+    """V52.77: ميزانية صفحات أمازون تروح للصفحات اللي بترجّع منتجات فعلًا.
+
+    (أ) وضع الحد الأدنى (3 صفحات أقسام) لازم ياخد أعلى الأقسام عائدًا PERF/FASH/GROC
+        بدل أول ثلاثة في القائمة (كانت إلكترونيات/كمبيوتر/مطبخ = أقل عائد مقاس).
+    (ب) الصفحتان اللي رجّعتا صفر منتج في 435 محاولة (appl_wf / watch_wf) ممنوع ترجع في أي وضع.
+    (ج) عدد صفحات الأقسام ما يتغيرش: 3 / 9 / 14.
+    (د) عائد الصفحة بالتنبيهات متسجل — من غير الرقم ده القرار الجاي هيبقى استنتاج تاني.
+    """
+    def amz_urls(pressure):
+        tracker._cairo_hour = lambda: 14
+        st = tracker.build_dynamic_stores({"amz_block_pressure": pressure})
+        amz = [x for x in st if isinstance(x, dict) and x.get("id") == "amazon"]
+        return list((amz[0].get("urls") if amz else []) or [])
+
+    want = {"amz_perf_wf", "amz_fash_wf", "amz_groc_wf"}
+    cats_min = [u[2] for u in amz_urls(99.0) if str(u[2]).endswith("_wf")]
+    if len(cats_min) != 3:
+        fail(f"وضع الحد الأدنى بياخد {len(cats_min)} صفحة أقسام بدل 3")
+    elif set(cats_min) != want:
+        fail(f"وضع الحد الأدنى بياخد صفحات أقسام {sorted(cats_min)} بدل أعلى العائد {sorted(want)}")
+
+    cats_low = [u[2] for u in amz_urls(4.0) if str(u[2]).endswith("_wf")]
+    cats_norm = [u[2] for u in amz_urls(0.0) if str(u[2]).endswith("_wf")]
+    if len(cats_low) != 9:
+        fail(f"الوضع المخفّض بياخد {len(cats_low)} صفحة أقسام بدل 9")
+    if len(cats_norm) != 14:
+        fail(f"الوضع العادي بياخد {len(cats_norm)} صفحة أقسام بدل 14")
+
+    for pressure, name in ((99.0, "الحد الأدنى"), (4.0, "المخفّض"), (0.0, "العادي")):
+        urls = amz_urls(pressure)
+        tags = [u[2] for u in urls]
+        for dead in ("amz_appl_wf", "amz_watch_wf"):
+            if dead in tags:
+                fail(f"صفحة ميتة {dead} لسه في ميزانية {name}")
+        links = [u[0] for u in urls]
+        if len(links) != len(set(links)):
+            fail(f"روابط أمازون مكررة في ميزانية {name}")
+
+    src = open(tracker.__file__, encoding="utf-8").read()
+    if 'AMZ_PAGE_DIAG["sent|"' not in src:
+        fail("عدّاد التنبيهات لكل صفحة أمازون مش متوصّل في مسار الإرسال")
+
+
 def main() -> None:
     _m, day_n = check(10, "uniform")
     _m2, night_n = check(23, "uniform")
@@ -1198,6 +1242,7 @@ def main() -> None:
     check_verify_call_path()
     check_no_offer_measure()
     check_ark_own_why()
+    check_page_budget()
     if tracker.EXP_AUDIT.get("ERROR_day_mode_not_applied"):
         fail(f"حارس الوضع سجل خطأ: {dict(tracker.EXP_AUDIT)}")
     if FAILS:
