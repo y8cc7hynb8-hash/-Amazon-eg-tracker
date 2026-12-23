@@ -1855,6 +1855,18 @@ AMZ_BUDGET_HIGH_PRESSURE = float(os.environ.get("AMZ_BUDGET_HIGH_PRESSURE", 3.5)
 AMZ_BUDGET_LOW_PRESSURE = float(os.environ.get("AMZ_BUDGET_LOW_PRESSURE", 2.5))
 AMZ_BUDGET_CRITICAL_PRESSURE = float(os.environ.get("AMZ_BUDGET_CRITICAL_PRESSURE", 10.0))
 AMZ_LOW_SECOND_PAGES = int(os.environ.get("AMZ_LOW_SECOND_PAGES", 2))   # V52.77: في وضع الضغط العالي، الصفحة التانية لأعلى قسمين عائدًا بس
+# V52.78 (طلب المستخدم 23 ديسمبر 19:52): طبقة العروض الموسمية — رأس السنة/الكريسماس/نهاية العام، عربي وإنجليزي.
+# الموسم بيقفل لوحده بعد SEASONAL_UNTIL (بتوقيت القاهرة): بعد التاريخ مفيش صفحة موسمية واحدة بتتبني،
+# فما بيسيبش صفحات ميتة زي صفحتي أمازون اللي اتشالوا في V52.77. تمديد الموسم أو قفله = تغيير تاريخ واحد.
+SEASONAL_UNTIL = os.environ.get("SEASONAL_UNTIL", "2027-01-08")   # آخر يوم تشتغل فيه (yyyy-mm-dd بتوقيت القاهرة)
+SEASONAL_AMZ_PAGES = int(os.environ.get("SEASONAL_AMZ_PAGES", 9))   # = عدد صفحات الكلمات اللي بتتوفّر وقت الموسم، فأمازون يفضل على نفس ميزانيته
+SEASONAL_NOON_PAGES = int(os.environ.get("SEASONAL_NOON_PAGES", 3))
+SEASONAL_QUERIES: List[Tuple[str, str]] = [
+    ("عروض رأس السنة", "GEN"), ("خصم رأس السنة", "GEN"), ("عروض الكريسماس", "GEN"),
+    ("تخفيضات نهاية السنة", "GEN"), ("عروض السنة الجديدة", "GEN"), ("عروض نهاية العام", "GEN"),
+    ("new year deals", "GEN"), ("christmas deals", "GEN"), ("end of year sale", "GEN"),
+]
+SEASONAL_DIAG: Counter = Counter()
 AMZ_PACE_SECONDS = float(os.environ.get("AMZ_PACE_SECONDS", 45))   # V52.43: تجربة التقطير — فاصل بين تسليم طلبات أمازون
 # V52.44: حارس «الوضع اللي اتنفذ فعلًا» — أي تجربة/وضع لازم يتسجل من مسار الكود اللي اشتغل،
 # وأي تعارض بين المطلوب والمُنفّذ يظهر كخطأ صريح في stats، مش يعدّي كأنه افتراضي.
@@ -4063,6 +4075,19 @@ def _cairo_hour() -> int:
     return (time.gmtime().tm_hour + 2) % 24
 
 
+def _seasonal_active() -> bool:
+    """V52.78: هل طبقة العروض الموسمية شغالة النهاردة؟ بتقفل لوحدها بعد SEASONAL_UNTIL (بتوقيت القاهرة).
+    تاريخ مش مفهوم = مقفول: ما نضيفش صفحات مش عارفين نقفلها بعد كده."""
+    raw = str(SEASONAL_UNTIL or "").strip()
+    try:
+        until = datetime.strptime(raw, "%Y-%m-%d").date()   # datetime هنا هو الكلاس نفسه، مش الموديول
+    except Exception:
+        SEASONAL_DIAG["bad_until"] += 1
+        return False
+    today = datetime.utcfromtimestamp(time.time() + 7200).date()   # القاهرة = UTC+2 في الشتا
+    return today <= until
+
+
 def build_model_price_index(history: dict, now: int) -> dict:
     """فهرس مفتاح الموديل → [(متجر, آخر سعر, وقت, لينك)] من قراءات سابقة فقط.
     بيتبني مرة واحدة في أول المسحة قبل ما نسجل أي سعر النهاردة، فسعر السلعة نفسها مايدخلش في وسيطها."""
@@ -5078,11 +5103,20 @@ def build_dynamic_stores(rules: dict) -> List[dict]:
         if (not _amz_low) or ((not _amz_min) and _ci < AMZ_LOW_SECOND_PAGES):
             amazon_urls.append((f"{base_u}&s=featured&page={p2}&language=ar_AE", cat_code, c_key))
 
+    # V52.78: الطبقة الموسمية بتدفع من صفحات الكلمات المفتاحية (كلمة واحدة أقل لكل قسم وقت الموسم)،
+    # فمجموع طلبات أمازون+نون ما يزيدش. لما الموسم يقفل، الكلمة ترجع لوحدها — مفيش صفحة ميتة تفضل ورا.
+    _seasonal = _seasonal_active()
+    SEASONAL_DIAG["active" if _seasonal else "off"] += 1
+    _kw_count = 1 if _amz_min else (2 if _amz_low else 3)
+    if _seasonal and not _amz_min:
+        _kw_count -= 1
+    if _seasonal and _amz_min:
+        SEASONAL_DIAG["off_minimal"] += 1
     _kw_items = list(SINGLE_KEYWORD_POOLS.items())
     if _amz_min:
         _kw_items = _kw_items[:2]
     for cat_code, kw_pool in _kw_items:
-        chosen_kws = _select_evolving_keywords(kw_pool, kw_scores, count=(1 if _amz_min else (2 if _amz_low else 3)), run_counter=run_counter)
+        chosen_kws = _select_evolving_keywords(kw_pool, kw_scores, count=_kw_count, run_counter=run_counter)
         for kw in chosen_kws:
             enc_kw = urllib.parse.quote_plus(kw)
             _kpg = (safe_int(cursors.get("kwp_" + kw), default=0) % 3) + 1   # V51.9: كل مرة يُستخدم فيها المصطلح يفتح صفحة مختلفة (1..3)
@@ -5098,6 +5132,19 @@ def build_dynamic_stores(rules: dict) -> List[dict]:
     # الفحص اليومي للتابلت يحتاج رؤية نفس الإعلان كل مسحة لتتراكم له 3 أيام رصد، فالترتيب الثابت يخدم ذلك.
     if not _amz_min:
         amazon_urls.append((f"https://www.amazon.eg/s?k=ipad+128gb&rh=p_n_pct-off-with-tax%3A10-&s=exact-aware-popularity-rank&page={_ipad_pg}&language=ar_AE", "MOB", "amz_ipad"))
+
+    # V52.78: صفحات البحث الموسمية على أمازون — نفس فلتر 10% ونفس الترتيب المتغيّر، الصفحة تدور 1..3.
+    # التاج ثابت لكل استعلام (برقمه) فالعائد لكل استعلام يبان لوحده في AMZ_PAGE_DIAG (items|/ok|/sent|).
+    if _seasonal and not _amz_min:
+        _n_seas_amz = SEASONAL_AMZ_PAGES if not _amz_low else max(1, SEASONAL_AMZ_PAGES // 2)
+        for _si in range(min(_n_seas_amz, len(SEASONAL_QUERIES))):
+            _qi = (_si + run_counter) % len(SEASONAL_QUERIES)
+            _q, _qc = SEASONAL_QUERIES[_qi]
+            _skey = f"seas_amz_{_qi}"
+            _spg = (safe_int(cursors.get(_skey), default=0) % 3) + 1
+            cursors[_skey] = _spg
+            amazon_urls.append((f"https://www.amazon.eg/s?k={urllib.parse.quote_plus(_q)}&rh=p_n_pct-off-with-tax%3A10-&s={amz_sort}&page={_spg}&language=ar_AE", _qc, _skey))
+            SEASONAL_DIAG["amz_page"] += 1
 
     try:
         _leads = _tg_leads(rules)
@@ -5138,6 +5185,15 @@ def build_dynamic_stores(rules: dict) -> List[dict]:
         p1, p2 = _next_page_bounded(cursors, c_key, max_page=7)
         noon_urls.append((f"{base_u}?{noon_sort}&limit=50&page={p1}", cat_code, c_key))
         noon_urls.append((f"{base_u}?sort[by]=popularity&sort[dir]=desc&limit=50&page={p2}", cat_code, c_key))
+
+    # V52.78: صفحات البحث الموسمية على نون — نفس شكل بحث نون اللي شغال في مسار الأدلة (search/?q=).
+    if _seasonal and not _amz_min:
+        _n_seas_noon = SEASONAL_NOON_PAGES if not _amz_low else max(1, SEASONAL_NOON_PAGES // 2)
+        for _si in range(min(_n_seas_noon, len(SEASONAL_QUERIES))):
+            _qi = (_si + run_counter + 3) % len(SEASONAL_QUERIES)
+            _q, _qc = SEASONAL_QUERIES[_qi]
+            noon_urls.append((f"https://www.noon.com/egypt-ar/search/?q={urllib.parse.quote_plus(_q)}&limit=24", _qc, f"seas_noon_{_qi}"))
+            SEASONAL_DIAG["noon_page"] += 1
 
     p_jm1, p_jm2 = _next_page_bounded(cursors, "store_jumia", max_page=5)
     jumia_urls: List[Tuple[str, str, str]] = [
@@ -5285,6 +5341,8 @@ def _fetch_and_extract_task(
 
     if is_amz and _amz_tag:
         AMZ_PAGE_DIAG["items|" + _amz_tag] += len(ext)
+    if stype == "noon" and str(kw_tag or "").startswith("seas_"):
+        SEASONAL_DIAG["noon_items"] += len(ext)
     return (sid, True, ext)
 
 
@@ -5976,6 +6034,8 @@ def main() -> None:
                 it["live_verified"] = False
                 pre_candidates.append(it)
 
+        # V52.78: كم مرشح جابت الطبقة الموسمية بعد الفحص المبدئي (والمرسل بيتحسب في مسار الإرسال)
+        SEASONAL_DIAG["cand"] += sum(1 for _c in pre_candidates if str(_c.get("kw") or "").startswith("seas_"))
         variant_groups: Dict[str, List[dict]] = defaultdict(list)
         for cand in pre_candidates:
             # V52.48 (فكرة من ملف V42.2، بموافقة main): التجميع على البائع + المفتاح الدقيق مش على مصدر الجلب،
@@ -6175,6 +6235,8 @@ def main() -> None:
                     # V52.77: عائد كل صفحة أمازون بالتنبيهات، مش بالمنتجات بس — القرار الجاي عن توزيع
                     # الطلبات لازم يبقى على الرقم ده مش على استنتاج من تصنيف المنتج
                     AMZ_PAGE_DIAG["sent|" + (str(it.get("kw") or "?"))] += 1
+                if str(it.get("kw") or "").startswith("seas_"):
+                    SEASONAL_DIAG["sent"] += 1
                 _run_sent.append({"sid": sid, "price": safe_int(it.get("price")), "ref_price": safe_int(it.get("ref_price")),
                                   "brand": it.get("brand"), "title": it.get("title"), "link": it.get("link")})
                 if sid == "friendsite":
@@ -6485,7 +6547,7 @@ def main() -> None:
                                   "outcome": outcome_snapshot(d_),
                                   "fetch_fail": dict(FETCH_FAIL.get(sid_, {})),
                                   "backoff_s": round(BOT_BACKOFF.get(sid_, 0), 1)} for sid_, d_ in store_diag.items()},
-                "ark_discovery": dict(ARK_DISC_DIAG), "tg_leads": dict(TG_LEAD_DIAG), "ark_oracle": dict(ARK_ORACLE_DIAG), "watch": dict(WATCH_DIAG), "exp": {"mode": str(rules.get("exp_mode") or ""), "paced": bool(rules.get("exp_paced_applied")), "depth": bool(rules.get("exp_depth_applied")), "req_paced": bool(rules.get("exp_paced_req")), "req_depth": bool(rules.get("exp_depth_req")), "audit": dict(EXP_AUDIT)}, "comp_lookup": dict(COMP_LOOKUP_DIAG), "friendsite": dict(FRIENDSITE_DIAG), "model_median": dict(MODEL_MEDIAN_DIAG), "amz_pages": dict(AMZ_PAGE_DIAG), "amz_hours": dict(AMZ_HOUR_DIAG), "verify": dict(VERIFY_DIAG), "mdl_nooffer": dict(MDL_NOOFFER_DIAG), "send_carry": {"cap": SEND_CAP_PER_SCAN, "depth": len(rules.get("send_carry") or []), "left": safe_int(SEND_BUDGET.get("left")), **dict(CARRY_DIAG)}, "impact": dict(rules.get("impact") or {}), "noon_rating": dict(NOON_RATING_DIAG), "browser": dict(BROWSER_DIAG), "browser_used": _BROWSER.get("which", ""),
+                "ark_discovery": dict(ARK_DISC_DIAG), "tg_leads": dict(TG_LEAD_DIAG), "ark_oracle": dict(ARK_ORACLE_DIAG), "watch": dict(WATCH_DIAG), "exp": {"mode": str(rules.get("exp_mode") or ""), "paced": bool(rules.get("exp_paced_applied")), "depth": bool(rules.get("exp_depth_applied")), "req_paced": bool(rules.get("exp_paced_req")), "req_depth": bool(rules.get("exp_depth_req")), "audit": dict(EXP_AUDIT)}, "comp_lookup": dict(COMP_LOOKUP_DIAG), "friendsite": dict(FRIENDSITE_DIAG), "model_median": dict(MODEL_MEDIAN_DIAG), "amz_pages": dict(AMZ_PAGE_DIAG), "seasonal": dict(SEASONAL_DIAG), "amz_hours": dict(AMZ_HOUR_DIAG), "verify": dict(VERIFY_DIAG), "mdl_nooffer": dict(MDL_NOOFFER_DIAG), "send_carry": {"cap": SEND_CAP_PER_SCAN, "depth": len(rules.get("send_carry") or []), "left": safe_int(SEND_BUDGET.get("left")), **dict(CARRY_DIAG)}, "impact": dict(rules.get("impact") or {}), "noon_rating": dict(NOON_RATING_DIAG), "browser": dict(BROWSER_DIAG), "browser_used": _BROWSER.get("which", ""),
                 "lowqta": dict(LQ_DIAG),
                 "by_cat": dict(CAT_DIAG),
                 "kw_raw": dict(KW_RAW),

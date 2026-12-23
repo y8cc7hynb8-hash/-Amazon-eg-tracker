@@ -1163,6 +1163,21 @@ def self_test() -> None:
             del FAILS[before:]
         finally:
             tracker.apply_store_cooldown = real_apply
+        # V52.78: طبقة الموسم لازم تقفل لوحدها — لو فضلت شغالة بعد تاريخ النهاية، الفحص لازم يفشل
+        real_seas = tracker._seasonal_active
+        try:
+            tracker.build_dynamic_stores = real   # الفحص بيبني المتاجر الحقيقية (self_test بيحط عطل مفتعل قبلها)
+            tracker._seasonal_active = lambda: True
+            before = len(FAILS)
+            print("SMOKE SELFTEST START — فحص الموسم لازم يفشل لو الطبقة ما قفلتش")
+            check_seasonal_layer()
+            if len(FAILS) == before:
+                print("SMOKE FAIL: فحص الموسم ما التقطش طبقة فضلت شغالة بعد نهاية الموسم — الفحص أعمى")
+                sys.exit(1)
+            del FAILS[before:]
+        finally:
+            tracker._seasonal_active = real_seas
+            tracker.build_dynamic_stores = lambda rules: []
         print("SMOKE SELFTEST OK — الفحص بيفشل لما الكود يتكسر")
     finally:
         tracker.build_dynamic_stores = real
@@ -1212,6 +1227,96 @@ def check_page_budget() -> None:
         fail("عدّاد التنبيهات لكل صفحة أمازون مش متوصّل في مسار الإرسال")
 
 
+def check_seasonal_layer() -> None:
+    """V52.78: طبقة العروض الموسمية (رأس السنة/الكريسماس/نهاية العام) — عربي وإنجليزي، وبتقفل لوحدها.
+
+    (أ) الموسم شغال: أمازون بياخد صفحات بحث موسمية بنفس عدد صفحات الكلمات اللي اتوفّرت (ميزانيته ما تزيدش)،
+        ونون بياخد صفحات بحث موسمية إضافية معروفة العدد.
+    (ب) الموسم مقفول (تاريخ النهاية فات): صفر صفحة موسمية في أي وضع، وصفحات الكلمات ترجع لعددها الأصلي —
+        يعني مفيش صفحة ميتة تفضل بعد يناير (نفس درس صفحتي أمازون اللي اتشالوا في V52.77).
+    (ج) وضع الحد الأدنى (ضغط حرج) مفيش فيه صفحات موسمية أصلًا.
+    (د) الاستعلامات فيها عربي وإنجليزي، وكل رابط مشفّر صح وعلى شكل بحث المتجر.
+    (هـ) عدّادات الموسم (منتجات/مرشحين/مرسل) متوصّلة ومسجّلة في stats.
+    """
+    real_until = tracker.SEASONAL_UNTIL
+
+    def urls(pressure):
+        tracker._cairo_hour = lambda: 14
+        st = tracker.build_dynamic_stores({"amz_block_pressure": pressure})
+        a = [x for x in st if isinstance(x, dict) and x.get("id") == "amazon"][0]["urls"]
+        n = [x for x in st if isinstance(x, dict) and x.get("id") == "noon"][0]["urls"]
+        # أدلة تليجرام متغيرة العدد بين الاستدعاءات — بنشيلها من المقارنة عشان الفحص ما يبقاش متقلب
+        a = [u for u in a if str(u[2]) != "tg_lead"]
+        n = [u for u in n if str(u[2]) != "tg_lead"]
+        return list(a), list(n)
+
+    def seas(uu, prefix):
+        return [u for u in uu if str(u[2]).startswith(prefix)]
+
+    try:
+        # ---------- (ب) الموسم مقفول ----------
+        tracker.SEASONAL_UNTIL = "2026-12-20"
+        off_a, off_n = urls(0.0)
+        off_low_a, off_low_n = urls(4.0)
+        off_min_a, off_min_n = urls(99.0)
+        for label, uu in (("العادي", off_a + off_n), ("المخفّض", off_low_a + off_low_n), ("الحد الأدنى", off_min_a + off_min_n)):
+            leaked = seas(uu, "seas_")
+            if leaked:
+                fail(f"الموسم مقفول وفيه {len(leaked)} صفحة موسمية في وضع {label} — دي هتفضل ميتة بعد يناير")
+        if tracker._seasonal_active():
+            fail("تاريخ النهاية فات و_seasonal_active لسه بترجع شغال")
+
+        # ---------- (أ) الموسم شغال ----------
+        tracker.SEASONAL_UNTIL = "2027-01-08"
+        if not tracker._seasonal_active():
+            fail("الموسم المفروض شغال وتاريخ النهاية لسه جاي")
+        on_a, on_n = urls(0.0)
+        on_low_a, on_low_n = urls(4.0)
+        on_min_a, on_min_n = urls(99.0)
+        sa, sn = seas(on_a, "seas_amz"), seas(on_n, "seas_noon")
+        if len(sa) != tracker.SEASONAL_AMZ_PAGES:
+            fail(f"صفحات أمازون الموسمية {len(sa)} بدل {tracker.SEASONAL_AMZ_PAGES}")
+        if len(sn) != tracker.SEASONAL_NOON_PAGES:
+            fail(f"صفحات نون الموسمية {len(sn)} بدل {tracker.SEASONAL_NOON_PAGES}")
+        if len(on_a) != len(off_a):
+            fail(f"أمازون زوّدت طلباتها وقت الموسم: {len(on_a)} بدل {len(off_a)} — المفروض الموسم يدفع من صفحات الكلمات")
+        if len(on_n) - len(off_n) != tracker.SEASONAL_NOON_PAGES:
+            fail(f"نون زوّدت {len(on_n) - len(off_n)} صفحة بدل {tracker.SEASONAL_NOON_PAGES} — الزيادة لازم تبقى معروفة ومحدودة")
+        if len(on_low_a) > len(off_low_a):
+            fail(f"الوضع المخفّض زوّد طلبات أمازون وقت الموسم: {len(on_low_a)} بدل {len(off_low_a)}")
+
+        # ---------- (ج) الحد الأدنى ----------
+        if seas(on_min_a + on_min_n, "seas_"):
+            fail("وضع الحد الأدنى بياخد صفحات موسمية — ده وضع تقليل الطلبات")
+
+        # ---------- (د) الاستعلامات والروابط ----------
+        ar = [q for q, _c in tracker.SEASONAL_QUERIES if any("\u0600" <= ch <= "\u06ff" for ch in q)]
+        en = [q for q, _c in tracker.SEASONAL_QUERIES if q.isascii()]
+        if len(ar) < 3 or len(en) < 2:
+            fail(f"الاستعلامات الموسمية ناقصة: عربي {len(ar)} وإنجليزي {len(en)}")
+        for u, _cat, tag in sa + sn:
+            if " " in u or any("\u0600" <= ch <= "\u06ff" for ch in u):
+                fail(f"رابط موسمي غير مشفّر ({tag})")
+        if not all(u[0].startswith("https://www.amazon.eg/s?k=") for u in sa):
+            fail("صفحة موسمية أمازون مش على شكل بحث أمازون")
+        if not all(u[0].startswith("https://www.noon.com/egypt-ar/search/?q=") for u in sn):
+            fail("صفحة موسمية نون مش على شكل بحث نون")
+        if len({u[0] for u in on_a}) != len(on_a) or len({u[0] for u in on_n}) != len(on_n):
+            fail("روابط مكررة في ميزانية الموسم")
+
+        # ---------- (هـ) العدّادات ----------
+        src = open(tracker.__file__, encoding="utf-8").read()
+        if '"seasonal": dict(SEASONAL_DIAG)' not in src:
+            fail("عدّاد الموسم مش متسجل في stats")
+        if 'startswith("seas_")' not in src:
+            fail("عدّاد المرشحين/المرسل من الطبقة الموسمية مش متوصّل")
+        if "SEASONAL_DIAG[\"noon_items\"]" not in src:
+            fail("عدّاد منتجات نون الموسمية مش متوصّل في مسار الجلب")
+    finally:
+        tracker.SEASONAL_UNTIL = real_until
+
+
+
 def main() -> None:
     _m, day_n = check(10, "uniform")
     _m2, night_n = check(23, "uniform")
@@ -1243,6 +1348,7 @@ def main() -> None:
     check_no_offer_measure()
     check_ark_own_why()
     check_page_budget()
+    check_seasonal_layer()
     if tracker.EXP_AUDIT.get("ERROR_day_mode_not_applied"):
         fail(f"حارس الوضع سجل خطأ: {dict(tracker.EXP_AUDIT)}")
     if FAILS:
