@@ -625,10 +625,12 @@ def check_no_offer_measure() -> None:
             fail(f"«فيه منتجات بس مفيش عرض لمتجرنا» مش محسوب: {dict(d)}")
         if d.get("ark_absent") != 1:
             fail(f"«مفيش منتجات عند أرخص فين» مش محسوب: {dict(d)}")
-        if d.get("ark_no_lookup") != 2:
-            fail(f"«مفيش محاولة بحث» مش محسوب: {dict(d)}")
+        if d.get("ark_no_response") != 2:
+            fail(f"«مفيش رد من أرخص فين» مش محسوب: {dict(d)}")
         if d.get("measure_err"):
             fail(f"القياس وقع في استثناء: {dict(d)}")
+        if d.get("ark_no_lookup"):
+            fail("القياس لسه بيستخدم الاسم المضلِّل ark_no_lookup")
     finally:
         tracker._ARK_MKT_CACHE.clear()
         tracker._ARK_MKT_CACHE.update(real_cache)

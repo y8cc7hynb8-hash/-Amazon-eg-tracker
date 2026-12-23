@@ -4763,7 +4763,9 @@ MDL_NOOFFER_DIAG: Counter = Counter()   # V52.74: قياس فقط — ليه «�
 def measure_no_offer(cand: dict, idx: dict = None) -> None:
     """V52.74 (قياس فقط، مفيش أي تغيير في السلوك أو في معيار التحقق):
     - تغطية فهرسنا: index_missing / index_1store / index_2plus / no_variant_key
-    - هل أرخص فين عنده منتجات أصلًا: ark_no_lookup / ark_absent / ark_products_no_own
+    - هل عندنا رد من أرخص فين: ark_no_response / ark_absent / ark_products_no_own
+    (ark_no_response = مفيش رد محفوظ — مش دليل إن مفيش طلب: الطلب الفاشل مش بيتحفظ، فده «مفيش رد»
+     مش «مطلبش». اللي يفرّق بينهم هو why_* من V52.75: why_request_failed مقابل why_not_compare_cat...)
     (ark_products_no_own = فيه منتجات بس مفيش عرض لمتجرنا ⇒ مطابقة فشلت، مش السوق فاضي)."""
     try:
         vk = str(cand.get("variant_key") or "")
@@ -4781,7 +4783,7 @@ def measure_no_offer(cand: dict, idx: dict = None) -> None:
         ckey = str(cand.get("variant_key") or cand.get("search_query") or "")
         res = _ARK_MKT_CACHE.get(ckey)
         if res is None:
-            MDL_NOOFFER_DIAG["ark_no_lookup"] += 1
+            MDL_NOOFFER_DIAG["ark_no_response"] += 1
         elif not (res.get("products") or []):
             MDL_NOOFFER_DIAG["ark_absent"] += 1
         else:
@@ -6211,6 +6213,7 @@ def main() -> None:
                         if _mine <= 0:
                             diag["reject_reasons"]["fb_n/a_no_store_offer_on_ark"] += 1
                             measure_no_offer(cand, MODEL_PRICE_IDX)   # V52.74: قياس فقط
+                            MDL_NOOFFER_DIAG["branch_events"] += 1   # V52.76: أحداث الفرع، مش رفض نهائي
                             MDL_NOOFFER_DIAG["why_" + (ARK_OWN_WHY["r"] or "unknown")] += 1   # V52.75
                             MDL_NOOFFER_DIAG["why_lowqta_" + ("paused" if LQ_PAUSE["until"] > time.time() else "zero")] += 1
                         elif abs(_mine - cand["price"]) > cand["price"] * 0.02:
