@@ -231,11 +231,48 @@ def build_site_data(state: dict, history: dict, market_index: dict, possible: Di
         p["cat"] = site_cat(p.get("title", ""), p.get("cat") or "GEN")
         p["hist"] = _hist_stats(history, p.get("link", ""), now)
 
-    compare: List[dict] = []
+    _LM_CODE_RE = re.compile(r"^(?=.*[a-z])(?=.*\d)[a-z0-9]{3,}$")
+    _LM_TV_PFX_RE = re.compile(r"^(?:32|40|42|43|48|50|55|58|60|65|70|75|77|83|85|86|98|100)([a-z][a-z0-9]{3,})$")
+    _LM_SKIP_TIERS = {"", "plus", "mini", "se", "air"}
+
+    def _canon_st(sid: str) -> str:
+        s = _n(sid)
+        if "cairo" in s or "كايرو" in s:
+            return "cairosales"
+        return sid
+
+    def _loose_key(vk: str) -> str:
+        parts = vk.split("|")
+        if len(parts) < 9:
+            return ""
+        cat, brand, model, tiers, storage, inch, _vw, cpu, gpu = parts[:9]
+        ram = parts[9] if len(parts) > 9 else ""
+        if cat not in ("TV", "APPL", "TOOLS", "MOB", "LAP", "WATCH") or not brand or not model or model.startswith("W:") or "-" in model:
+            return ""
+        if cat == "TV" and inch:
+            mtv = _LM_TV_PFX_RE.match(model)
+            if mtv:
+                model = mtv.group(1)
+        if not _LM_CODE_RE.match(model):
+            return ""
+        if cat == "TV":
+            return f"{cat}|{brand}|{model}|{inch}|{'' if tiers in _LM_SKIP_TIERS else tiers}" if inch else ""
+        if cat == "MOB":
+            return f"{cat}|{brand}|{model}|{storage}|{ram}|{tiers}" if storage else ""
+        if cat == "LAP":
+            return f"{cat}|{brand}|{model}|{cpu}|{storage}|{gpu}"
+        if cat in ("APPL", "TOOLS"):
+            return f"{cat}|{brand}|{model}|{'' if tiers in _LM_SKIP_TIERS else tiers}"
+        return f"{cat}|{brand}|{model}|{tiers}"
+
+    # دمج نفس الموديل في مقارنة الموقع سواء بالمفتاح الصارم أو المفتاح المرن الآمن
+    _cmp_groups: Dict[str, Dict[str, dict]] = {}
+    _cmp_keys_seen: set = set()
     for k, stores in market_index.items():
-        if not isinstance(stores, dict) or len(stores) < 2:
+        if not isinstance(stores, dict):
             continue
-        rows = []
+        gk = k if len(stores) >= 2 else (_loose_key(k) or k)
+        bucket = _cmp_groups.setdefault(gk, {})
         for sid, rec in stores.items():
             try:
                 pr, ts, link = int(rec[0]), int(rec[1]), str(rec[2])
@@ -243,11 +280,21 @@ def build_site_data(state: dict, history: dict, market_index: dict, possible: Di
                 continue
             ttl = str(rec[3]) if len(rec) > 3 and rec[3] else ""
             if pr > 0 and now - ts <= COMPARE_MAX_AGE:
-                rows.append({"store": sid, "price": pr, "ts": ts, "link": link, "title": ttl})
-        if len(rows) < 2:
+                cs = _canon_st(str(sid))
+                prev = bucket.get(cs)
+                if not prev or ts > prev["ts"] or (ts == prev["ts"] and pr < prev["price"]):
+                    bucket[cs] = {"store": cs, "price": pr, "ts": ts, "link": link, "title": ttl}
+        if len(stores) >= 2:
+            _cmp_keys_seen.add(gk)
+
+    compare: List[dict] = []
+    for k, store_rows in _cmp_groups.items():
+        if len(store_rows) < 2:
             continue
-        rows.sort(key=lambda r: r["price"])
+        rows = sorted(store_rows.values(), key=lambda r: r["price"])
         lo, hi = rows[0]["price"], rows[-1]["price"]
+        if k not in _cmp_keys_seen and hi > lo * 1.38:
+            continue   # نطاق أضيق للمطابقة المرنة لمنع خلط موديلين مختلفين
         gap = (hi - lo) / hi
         if gap < 0.08 or gap > 0.45:
             continue

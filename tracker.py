@@ -557,6 +557,7 @@ def sanitize_rules(raw_rules: Any) -> dict:
             if med >= MIN_PRODUCT_PRICE_GLOBAL and cnt > 0:
                 model_baselines[k] = {"med": med, "cnt": cnt, "ts": ts}
 
+    store_zero_streak = {str(k): max(0, safe_int(v)) for k, v in (raw_rules.get("store_zero_streak") or {}).items() if safe_int(v) > 0}
     stats_raw = raw_rules.get("stats") or {}
     _snap_raw = raw_rules.get("amz_ff_snapshot") or {}
     return {
@@ -576,6 +577,7 @@ def sanitize_rules(raw_rules: Any) -> dict:
         "fs_cat_idx": fs_cat_idx,
         "daily_report_date": daily_report_date,
         "store_fail_counts": store_fail_counts,
+        "store_zero_streak": store_zero_streak,
         "tg_leads_seen": tg_leads_seen,
         "noon_ratings": noon_ratings,
         "noon_rating_breaker": noon_rating_breaker,
@@ -4117,6 +4119,75 @@ def _seasonal_active() -> bool:
     return today <= until
 
 
+_LOOSE_MODEL_CODE_RE = re.compile(r"^(?=.*[a-z])(?=.*\d)[a-z0-9]{3,}$")
+_LOOSE_TV_PREFIX_RE = re.compile(r"^(?:32|40|42|43|48|50|55|58|60|65|70|75|77|83|85|86|98|100)([a-z][a-z0-9]{3,})$")
+_LOOSE_SKIP_TIERS = {"", "plus", "mini", "se", "air"}
+LOOSE_PRICE_BAND = (0.72, 1.38)
+
+
+def loose_model_key(vk: str) -> str:
+    """مفتاح مطابقة ثانوي مرن للمقارنة بين المتاجر فقط (لا يكتب في التاريخ).
+    بيشترط كود موديل إنجليزي فيه حروف وأرقام (≥4) وبيحافظ على المقاس/السعة/الرام/المعالج.
+    بيتعامل مع فروقات تجميلية زي 'plus' أو غياب '1.5l' في الأجهزة المنزلية أو بادئة البوصة في الشاشات."""
+    if not vk or "|" not in vk:
+        return ""
+    parts = vk.split("|")
+    if len(parts) < 9:
+        return ""
+    cat, brand, model, tiers, storage, inch, vw, cpu, gpu = parts[:9]
+    ram = parts[9] if len(parts) > 9 else ""
+    if cat not in ("TV", "APPL", "TOOLS", "MOB", "LAP", "WATCH"):
+        return ""
+    if not brand or not model or model.startswith("W:") or "-" in model:
+        return ""
+    if cat == "TV" and inch:
+        m_tv = _LOOSE_TV_PREFIX_RE.match(model)
+        if m_tv:
+            model = m_tv.group(1)
+    if not _LOOSE_MODEL_CODE_RE.match(model):
+        return ""
+    if cat == "TV":
+        if not inch:
+            return ""
+        # احتفظ بالمقاس وبالمستويات الجوهرية (pro/ultra/max/lite) فقط
+        kept_tier = "" if tiers in _LOOSE_SKIP_TIERS else tiers
+        return f"{cat}|{brand}|{model}|{inch}|{kept_tier}"
+    if cat == "MOB":
+        if not storage:
+            return ""
+        return f"{cat}|{brand}|{model}|{storage}|{ram}|{tiers}"
+    if cat == "LAP":
+        return f"{cat}|{brand}|{model}|{cpu}|{storage}|{gpu}"
+    if cat in ("APPL", "TOOLS"):
+        kept_tier = "" if tiers in _LOOSE_SKIP_TIERS else tiers
+        return f"{cat}|{brand}|{model}|{kept_tier}"
+    return f"{cat}|{brand}|{model}|{tiers}"
+
+
+def build_loose_market_index(market_index: dict, now: int, max_age: int = PROOF_MAX_AGE) -> dict:
+    """يبني فهرس ثانوي مرن {loose_key: {canon_store: (price, ts, link, title)}} من market_index."""
+    out: Dict[str, Dict[str, Tuple[int, int, str, str]]] = {}
+    if not isinstance(market_index, dict):
+        return out
+    for vk, store_map in market_index.items():
+        if not isinstance(store_map, dict):
+            continue
+        lk = loose_model_key(vk)
+        if not lk:
+            continue
+        bucket = out.setdefault(lk, {})
+        for sid, rec in store_map.items():
+            if not isinstance(rec, (list, tuple)) or len(rec) < 2:
+                continue
+            pr, ts = safe_int(rec[0]), safe_int(rec[1])
+            if pr <= 0 or now - ts > max_age:
+                continue
+            prev = bucket.get(sid)
+            if not prev or ts > prev[1] or (ts == prev[1] and pr < prev[0]):
+                bucket[sid] = (pr, ts, str(rec[2]) if len(rec) > 2 else "", str(rec[3]) if len(rec) > 3 else "")
+    return out
+
+
 def build_model_price_index(history: dict, now: int) -> dict:
     """فهرس مفتاح الموديل → [(متجر, آخر سعر, وقت, لينك)] من قراءات سابقة فقط.
     بيتبني مرة واحدة في أول المسحة قبل ما نسجل أي سعر النهاردة، فسعر السلعة نفسها مايدخلش في وسيطها."""
@@ -5668,6 +5739,49 @@ def _daily_report(rules: dict, runs: List[dict], now: int) -> None:
 _LOCK_FH = [None]
 
 
+OUTAGE_WATCH_STORES = ("amazon", "noon", "2b", "carrefour", "cairosales", "raneen", "dream2000")
+OUTAGE_ALERT_STREAK = 3
+
+
+def check_store_outage_alerts(rules: dict, store_diag: dict, now: int) -> List[str]:
+    """ينبّه على تيليجرام مرة واحدة لو متجر أساسي رجّع 0 منتجات 3 مسحات متتالية، ومرة عند التعافي."""
+    streaks = rules.setdefault("store_zero_streak", {})
+    if not isinstance(streaks, dict):
+        streaks = {}
+        rules["store_zero_streak"] = streaks
+    sent_msgs: List[str] = []
+    for sid in OUTAGE_WATCH_STORES:
+        d = (store_diag or {}).get(sid)
+        if not isinstance(d, dict):
+            continue
+        raw_n = safe_int(d.get("raw"))
+        prev = safe_int(streaks.get(sid))
+        label = CANONICAL_AR_NAMES.get(sid, sid)
+        if raw_n <= 0:
+            cur = prev + 1
+            streaks[sid] = cur
+            if cur == OUTAGE_ALERT_STREAK:
+                msg = f"⚠️ <b>تنبيه صحة الرادار</b>: متجر <b>{label}</b> رجّع 0 منتجات لمدة {OUTAGE_ALERT_STREAK} مسحات متتالية — راجع الحجب أو تصميم الصفحة."
+                sent_msgs.append(msg)
+                if not SAT and BOT_TOKEN:
+                    try:
+                        send_telegram_summary(msg)
+                    except Exception:
+                        pass
+        else:
+            if prev >= OUTAGE_ALERT_STREAK:
+                msg = f"✅ <b>تعافى متجر {label}</b>: رجع يسحب <b>{raw_n:,}</b> منتج بعد {prev} مسحات فاضية."
+                sent_msgs.append(msg)
+                if not SAT and BOT_TOKEN:
+                    try:
+                        send_telegram_summary(msg)
+                    except Exception:
+                        pass
+            if sid in streaks:
+                streaks.pop(sid, None)
+    return sent_msgs
+
+
 def _sat_single_instance(wait_s: int = 900) -> None:
     """V50.8: قفل نظام التشغيل على اللابتوب: نسخة واحدة تعمل في كل لحظة؛ النسخة الثانية تنتظر ثم تخرج. يُحرَّر القفل تلقائياً بموت العملية."""
     try:
@@ -5851,6 +5965,7 @@ def main() -> None:
             if _g.get("category") == "GROC" and _g.get("canonical_seller") not in ("carrefour", "", None) and _g.get("price", 0) >= 50:
                 _groc_idx.append((_g.get("title", ""), safe_int(_g["price"]), _g["canonical_seller"]))
 
+        market_index_loose = build_loose_market_index(market_index, now, PROOF_MAX_AGE)
         pre_candidates: List[dict] = []
         ark_budget = [ARK_MARKET_BUDGET]
         ark_store_used: Dict[str, int] = defaultdict(int)
@@ -5925,6 +6040,16 @@ def main() -> None:
                             p_m = safe_int(rec_m[0])
                             if it["price"] * 0.45 <= p_m <= it["price"] * 2.25:
                                 comp_prices.append((p_m, c_st))
+
+                # مطابقة ثانوية مرنة للموديلات الإنجليزية الدقيقة (مع الحفاظ على المقاس/السعة/الرام/المعالج ونطاق سعر أضيق 0.72..1.38)
+                if it["exact_model"] and v_key:
+                    _lk_sec = loose_model_key(v_key)
+                    if _lk_sec and _lk_sec in market_index_loose:
+                        for c_st, rec_l in market_index_loose[_lk_sec].items():
+                            if c_st != my_canon:
+                                p_l = safe_int(rec_l[0])
+                                if it["price"] * LOOSE_PRICE_BAND[0] <= p_l <= it["price"] * LOOSE_PRICE_BAND[1]:
+                                    comp_prices.append((p_l, c_st))
 
                 if item_cat == "GROC" and my_canon == "carrefour":
                     _matched = False
@@ -6529,18 +6654,6 @@ def main() -> None:
             rules["amz_budget_last"] = {"blocked": _blk_d, "ok_pages": _ok_d, "tier": rules.get("amz_budget_tier", "normal")}
         except Exception as _bpe:
             log(f"⚠ قياس ضغط الحجب: {type(_bpe).__name__}")
-        save_json(STATE_FILE, state)
-        save_json(HISTORY_FILE, history)
-        rules["fetch_backoff"] = {k: round(v, 2) for k, v in BOT_BACKOFF.items() if v > 0.5}   # V48.1
-        save_rules(rules)
-        save_json(MARKET_FILE, market_index)
-        if ARK_PAUSE["until"] > 0 and not BROWSER_FETCH:
-            blocked_stores["arkhasfeen"] = int(ARK_PAUSE["until"])
-        else:
-            blocked_stores.pop("arkhasfeen", None)
-        save_json(BLOCKED_FILE, blocked_stores)
-        _ark_oracle_finish()
-        commit_state(state, history, rules, market_index)
 
     finally:
         if len(history) > 45000:
@@ -6555,6 +6668,11 @@ def main() -> None:
         if len(rules.get("model_baselines", {})) > 15000:
             sorted_mb = sorted(rules["model_baselines"].items(), key=lambda kv: safe_int(kv[1].get("ts") if isinstance(kv[1], dict) else 0))
             rules["model_baselines"] = dict(sorted_mb[-15000:])
+
+        try:
+            check_store_outage_alerts(rules, store_diag, now)
+        except Exception as _oae:
+            log(f"⚠ تنبيه تعطل المتاجر: {type(_oae).__name__}")
 
         save_json(STATE_FILE, state)
         save_json(HISTORY_FILE, history)
@@ -6598,7 +6716,7 @@ def main() -> None:
             })
             if BROWSER_FETCH:
                 log(f"🌐 المتصفح ({_BROWSER.get('which', '')}): {dict(BROWSER_DIAG)} | أرخص فين: { {k: v for k, v in ARK_DISC_DIAG.items() if k.startswith(('browser', 's_', 'deals_'))} }")
-            save_json(STATS_FILE, {"runs": _runs[-300:]})
+            save_json(STATS_FILE, {"runs": _runs[-200:]})
             try:
                 _daily_report(rules, _runs, now)
             except Exception as _dre:
