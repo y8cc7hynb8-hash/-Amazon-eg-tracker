@@ -252,7 +252,16 @@ def build_site_data(state: dict, history: dict, market_index: dict, possible: Di
         if gap < 0.08 or gap > 0.45:
             continue
         _t0 = next((r["title"] for r in rows if r.get("title")), "")
-        compare.append({"key": k, "label": _t0 or _label_from_key(k), "cat": site_cat(_t0 or _label_from_key(k), k.split("|")[0]), "gap_pct": round(gap * 100), "gap": hi - lo, "rows": rows})
+        compare.append({
+            "key": k,
+            "label": _t0 or _label_from_key(k),
+            "cat": site_cat(_t0 or _label_from_key(k), k.split("|")[0]),
+            "gap_pct": round(gap * 100),
+            "gap": hi - lo,
+            "price": lo,
+            "ts": max(r["ts"] for r in rows),
+            "rows": rows,
+        })
     compare.sort(key=lambda c: c["gap_pct"], reverse=True)
     compare = compare[:MAX_COMPARE]
 
@@ -277,21 +286,29 @@ def build_site_data(state: dict, history: dict, market_index: dict, possible: Di
         if 0 < _d < 3:
             collecting.append(d)
 
-    return {"generated": now, "cat_labels": CAT_LABELS, "deals": deals, "possible": poss, "compare": compare,
+    # لا نكرر مصفوفة possible بجانب السلال الثلاث (collecting/inflated/review) — ده كان بيضاعف حجم الملف (~495 KB مكررة).
+    return {"generated": now, "cat_labels": CAT_LABELS, "deals": deals, "possible_count": len(poss), "compare": compare,
             # V52.27: من غير سقوف لكل سلة — كل اللي في تبويب «محتملة» لازم يكون قابل للوصول من قسم من الأقسام.
-            # السقوف القديمة (200/200/300) كانت بتخلي مئات الصفوف موجودة في الملف ومستحيلة الوصول من الموقع.
             "collecting": collecting, "inflated": inflated, "review": review, "health": _health()}
 
 
 def export_site(state: dict, history: dict, market_index: dict, possible: Dict[str, dict]) -> bool:
     now = int(time.time())
     merged: Dict[str, dict] = {}
-    try:   # عروض «محتملة» من الجولات السابقة تبقى 48 ساعة (الجولة الواحدة قد تكون محجوبة)
+    try:   # عروض «محتملة» من الجولات السابقة تبقى حسب SITE_POSSIBLE_MAX_AGE_H (الافتراضي 24 ساعة)
         with open(SITE_DATA, encoding="utf-8") as f:
-            for q in (json.load(f).get("possible") or []):
-                if isinstance(q, dict) and q.get("link") and now - int(q.get("ts") or 0) < int(SITE_POSSIBLE_MAX_AGE_H * 3600):
-                    q.pop("hist", None)
-                    merged[_link_key(q["link"])] = q   # مفتاح موحّد (بلا ?query ولا سلاش أخير) حتى لا يتكرر نفس المنتج بين الجولات
+            prev_data = json.load(f)
+        prev_items = prev_data.get("possible")
+        if not isinstance(prev_items, list):
+            prev_items = (prev_data.get("collecting") or []) + (prev_data.get("inflated") or []) + (prev_data.get("review") or [])
+        sent_links_quick = {_link_key(v.get("link")) for v in state.values() if isinstance(v, dict)}
+        for q in prev_items:
+            if isinstance(q, dict) and q.get("link") and now - int(q.get("ts") or 0) < int(SITE_POSSIBLE_MAX_AGE_H * 3600):
+                lk = _link_key(q["link"])
+                if lk in sent_links_quick:
+                    continue
+                q.pop("hist", None)
+                merged[lk] = q   # مفتاح موحّد (بلا ?query ولا سلاش أخير) حتى لا يتكرر نفس المنتج بين الجولات
     except Exception:
         pass
     for k, v in possible.items():

@@ -442,7 +442,12 @@ def sanitize_history(raw_history: Any, now: int) -> dict:
                         if p_v >= MIN_PRODUCT_PRICE_GLOBAL and 1600000000 < ts_v <= now:
                             valid_pts.append([ts_v, p_v])
             ts_latest = safe_int(v.get("ts"), default=now)
-            clean[k] = {"pts": valid_pts, "ts": ts_latest}
+            rec = {"pts": valid_pts, "ts": ts_latest}
+            if v.get("vk"):
+                rec["vk"] = str(v.get("vk"))
+            if v.get("st"):
+                rec["st"] = get_canonical_store_id(str(v.get("st")))
+            clean[k] = rec
     return clean
 
 
@@ -460,7 +465,11 @@ def sanitize_market_index(raw_market: Any, now: int) -> dict:
                 p_v = safe_int(rec[0])
                 ts_v = safe_int(rec[1])
                 if p_v >= MIN_PRODUCT_PRICE_GLOBAL and ts_v >= cutoff:
-                    valid_stores[str(st_id)] = [p_v, ts_v, str(rec[2]) if len(rec) > 2 else ""] + ([str(rec[3])[:90]] if len(rec) > 3 and rec[3] else [])
+                    canon_st = get_canonical_store_id(str(st_id))
+                    entry = [p_v, ts_v, str(rec[2]) if len(rec) > 2 else ""] + ([str(rec[3])[:90]] if len(rec) > 3 and rec[3] else [])
+                    prev = valid_stores.get(canon_st)
+                    if not prev or ts_v > safe_int(prev[1]) or (ts_v == safe_int(prev[1]) and p_v < safe_int(prev[0])):
+                        valid_stores[canon_st] = entry
         if valid_stores:
             clean[mkey] = valid_stores
     return clean
@@ -1261,6 +1270,8 @@ def get_canonical_store_id(store_str: str) -> str:
         return "btech"
     if any(k in s for k in ("raya", "رايه", "راية")):
         return "raya"
+    if any(k in s for k in ("cairosales", "cairo sales", "كايرو سيلز", "كايرو")):
+        return "cairosales"
     return s[:15]
 
 
@@ -1273,6 +1284,7 @@ CANONICAL_AR_NAMES = {
     "dream2000": "دريم 2000",
     "btech": "بي تك",
     "raya": "راية",
+    "cairosales": "كايرو سيلز",
     "carrefour": "كارفور مصر",
     "google": "نتائج جوجل"
 }
@@ -1593,26 +1605,43 @@ def analyze_product_identity(title: str, hint_cat: str = "") -> Dict[str, Any]:
     net_tier = "5g" if "5g" in tokens else ("4g" if "4g" in tokens else "")
     tv_tech = sorted({tok for tok in tokens if tok in _TV_TECH_WORDS})
 
-    if any(p in t for p in _PERFUME_WORDS) or hint_cat == "PERF":
+    _is_screen_prot = bool(re.search(r"واقي\s*شاشه|شاشه\s*حمايه|حامي\s*شاشه|سكرين|اسكرين|screen\s*(?:protector|guard)|tempered\s*glass|واقي\s*عدسه", t))
+    _is_groc_brand = brand in ("nescafe", "lipton", "ariel", "persil", "tide", "downy", "fairy", "crystal", "juhayna", "almarai", "eldoha", "afia")
+    _has_groc = _has_grocery_word(t) or _is_groc_brand
+    _has_appl = any(ap in t for ap in _APPLIANCE_WORDS)
+    _is_phone_or_tab = (not _is_screen_prot) and bool(re.search(r"\b(موبايل|هاتف|smartphone|iphone|ايفون|ipad|ايباد|تابلت|tablet)\b", t))
+    _has_tv_word = bool(
+        (tv_tech and not _is_phone_or_tab and not _has_appl)
+        or "تلفزيون" in t
+        or re.search(r"\btv\b", t)
+        or ("شاشه" in t and not _is_screen_prot and not _has_appl and not _is_phone_or_tab)
+        or (any(safe_int(x.replace("inch", "")) >= 27 for x in inch_vals) and not _is_phone_or_tab and not _has_appl)
+    )
+
+    if any(p in t for p in _PERFUME_WORDS) or (hint_cat == "PERF" and not _has_groc and not _has_appl and not _is_phone_or_tab):
         cat = "PERF"
-    elif any(w in t for w in _WATCH_WORDS) or brand in ("casio", "seiko", "citizen", "fossil") or hint_cat == "WATCH":
+    elif any(w in t for w in _WATCH_WORDS) or brand in ("casio", "seiko", "citizen", "fossil") or (hint_cat == "WATCH" and not _is_phone_or_tab and not _has_appl):
         cat = "WATCH"
-    elif any(tl in t for tl in _TOOLS_WORDS) or brand in ("bosch", "makita", "dewalt", "stanley", "total", "ingco", "crown") or hint_cat == "TOOLS":
-        cat = "TOOLS"
-    elif _has_grocery_word(t) or brand in ("nescafe", "lipton", "ariel", "persil", "tide", "downy", "fairy", "crystal", "juhayna", "almarai", "eldoha", "afia") or hint_cat == "GROC":
+    elif _has_groc or (hint_cat == "GROC" and not _has_appl and not _is_phone_or_tab and not _has_tv_word):
         cat = "GROC"
-    elif any(f in t for f in _FASHION_WORDS) or brand in ("adidas", "nike", "puma", "skechers", "defacto", "lcwaikiki", "tommy") or hint_cat == "FASH":
+    elif _has_appl:
+        cat = "APPL"
+    elif any(tl in t for tl in _TOOLS_WORDS) or (brand in ("bosch", "makita", "dewalt", "stanley", "total", "ingco", "crown") and not _has_appl) or (hint_cat == "TOOLS" and not _has_groc and not _has_appl and not _is_phone_or_tab and not _has_tv_word):
+        cat = "TOOLS"
+    elif any(f in t for f in _FASHION_WORDS) or brand in ("adidas", "nike", "puma", "skechers", "defacto", "lcwaikiki", "tommy") or (hint_cat == "FASH" and not _is_phone_or_tab and not _has_appl):
         cat = "FASH"
     elif is_laptop_ctx:
         cat = "LAP"
-    elif tv_tech or "تلفزيون" in t or "شاشه" in t or "tv" in tokens or any(safe_int(x.replace("inch", "")) >= 27 for x in inch_vals):
+    elif _is_phone_or_tab:
+        cat = "MOB"
+    elif _has_tv_word:
         cat = "TV"
-    elif any(ap in t for ap in _APPLIANCE_WORDS) or hint_cat == "APPL":
+    elif hint_cat == "APPL":
         cat = "APPL"
-    elif ram_vals or storage_vals or brand in ("samsung", "apple", "xiaomi", "realme", "oppo", "vivo", "infinix", "tecno", "honor", "huawei", "nokia", "motorola") or hint_cat == "MOB":
+    elif (not _is_screen_prot) and (ram_vals or storage_vals or brand in ("samsung", "apple", "xiaomi", "realme", "oppo", "vivo", "infinix", "tecno", "honor", "huawei", "nokia", "motorola") or hint_cat == "MOB"):
         cat = "MOB"
     else:
-        cat = hint_cat or "GEN"
+        cat = "GEN" if _is_screen_prot else (hint_cat or "GEN")
 
     # تنقية مستويات (tiers) زائفة في الشاشات: "QNED Color Pro" ليست نسخة Pro، و"Mini LED" تقنية شاشة وليست نسخة Mini
     if cat == "TV" and strict_tiers:
@@ -4668,14 +4697,14 @@ def evaluate_deal_strict(
 
 SINGLE_KEYWORD_POOLS: Dict[str, List[str]] = {   # V52.5: 3 كلمات إضافية لكل قسم، ونفس 3 لكل مسحة
     "GROC": ["نسكافيه", "قهوة", "زيت كريستال", "اريال", "برسيل", "داوني", "فيري", "شاي ليبتون", "عسل نحل", "حفاضات بامبرز", "تونة", "مكرونة", "جبنة رومي", "لبن جهينة", "مياه معدنية"],
-    "PERF": ["lattafa perfume", "armaf perfume", "afnan perfume", "rasasi perfume", "عطر رجالي اصلي", "لوريال سيروم", "نيفيا", "ماكينة حلاقة براون", "عطر نسائي", "عطر ديور", "عطر فيرساتشي", "عطر جيفنشي"],
-    "WATCH": ["casio watch", "seiko watch", "citizen watch", "fossil watch", "huawei watch", "xiaomi band", "ساعة يد رجالي", "garmin watch", "apple watch", "ساعة ذكية"],
-    "FASH": ["adidas shoes", "nike shoes", "skechers", "puma shoes", "defacto", "شنطة ظهر لابتوب", "كوتشي رجالي", "crocs egypt", "converse shoes", "new balance"],
+    "PERF": ["lattafa perfume", "armaf perfume", "afnan perfume", "rasasi perfume", "عطر رجالي اصلي", "لوريال سيروم", "نيفيا", "ماكينة حلاقة براون", "عطر نسائي", "عطر ديور", "عطر فيرساتشي", "عطر جيفنشي", "سيرافي", "لاروش بوزيه"],
+    "WATCH": ["casio watch", "seiko watch", "citizen watch", "fossil watch", "huawei watch", "xiaomi band", "ساعة يد رجالي", "garmin watch", "apple watch", "ساعة ذكية", "amazfit watch"],
+    "FASH": ["adidas shoes", "nike shoes", "skechers", "puma shoes", "defacto", "شنطة ظهر لابتوب", "كوتشي رجالي", "crocs egypt", "converse shoes", "new balance", "reebok shoes"],
     "TOOLS": ["شنيور بوش", "شنيور توتال", "شنيور انجكو", "طقم عدة ستانلي", "غسالة ضغط كارتشر", "منفاخ اطارات سيارة", "صاروخ كهربائي", "ماكينة لحام", "هلتي", "طقم مفكات"],
-    "MOB": ["samsung galaxy a55", "samsung galaxy s24", "iphone 15", "iphone 16", "xiaomi redmi note 13", "realme", "oppo reno", "anker powerbank", "soundcore", "poco", "iphone 17", "samsung galaxy a56", "honor x9"],
-    "LAP": ["laptop lenovo", "laptop hp", "laptop dell", "laptop asus", "macbook air", "logitech mouse", "lenovo loq", "hp victus", "laptop acer", "laptop msi", "laptop lenovo ideapad"],
-    "TV": ["شاشة سامسونج سمارت", "شاشة ال جي 4k", "شاشة توشيبا", "شاشة شارب", "شاشة تورنيدو", "شاشة 55 بوصة", "شاشة سوني", "شاشة هايسنس", "بروجيكتور"],
-    "APPL": ["قلاية هوائية فيليبس", "قلاية هوائية تيفال", "ميكروويف شارب", "خلاط مولينكس", "مكنسة كهربائية", "مكواة بخار تيفال", "تكييف كاريير", "غسالة اطباق", "سخان مياه", "شفاط مطبخ"]
+    "MOB": ["samsung galaxy a55", "samsung galaxy s24", "iphone 15", "iphone 16", "xiaomi redmi note 13", "realme", "oppo reno", "anker powerbank", "soundcore", "poco", "iphone 17", "samsung galaxy a56", "honor x9", "airpods", "sony headphones", "samsung tab", "playstation 5"],
+    "LAP": ["laptop lenovo", "laptop hp", "laptop dell", "laptop asus", "macbook air", "logitech mouse", "lenovo loq", "hp victus", "laptop acer", "laptop msi", "laptop lenovo ideapad", "gaming monitor", "ssd 1tb"],
+    "TV": ["شاشة سامسونج سمارت", "شاشة ال جي 4k", "شاشة توشيبا", "شاشة شارب", "شاشة تورنيدو", "شاشة 55 بوصة", "شاشة 43 بوصة", "شاشة 65 بوصة", "شاشة سوني", "شاشة هايسنس", "بروجيكتور"],
+    "APPL": ["قلاية هوائية فيليبس", "قلاية هوائية تيفال", "ميكروويف شارب", "خلاط مولينكس", "مكنسة كهربائية", "مكنسة بوش", "مكواة بخار تيفال", "تكييف كاريير", "غسالة اطباق", "غسالة اطباق بيكو", "ثلاجة توشيبا", "غسالة ال جي", "سخان مياه", "شفاط مطبخ"]
 }
 
 
@@ -5156,11 +5185,25 @@ def build_dynamic_stores(rules: dict) -> List[dict]:
     if AMZ_LAPTOP:
         amazon_urls = amazon_urls[:AMZ_LAPTOP_LIST_PAGES]
 
+    _nd1, _nd2 = _next_page_bounded(cursors, "noon_deals_pg", max_page=6)
     noon_urls: List[Tuple[str, str, str]] = [
-        ("https://www.noon.com/egypt-ar/deals/?limit=50&page=1", "GEN", "noon_deals"),
-        ("https://www.noon.com/egypt-ar/deals/?limit=50&page=2", "GEN", "noon_deals"),
+        (f"https://www.noon.com/egypt-ar/deals/?limit=50&page={_nd1}", "GEN", "noon_deals"),
+        (f"https://www.noon.com/egypt-ar/deals/?limit=50&page={_nd2}", "GEN", "noon_deals"),
         ("https://www.noon.com/egypt-ar/yellow-friday/?limit=50&page=1", "GEN", "noon_yf"),
     ]
+    _noon_extra_cats = [
+        ("noon_tab", "https://www.noon.com/egypt-ar/search/?q=tablet", "MOB"),
+        ("noon_audio", "https://www.noon.com/egypt-ar/search/?q=headphones", "MOB"),
+        ("noon_game", "https://www.noon.com/egypt-ar/search/?q=playstation", "GEN"),
+        ("noon_care", "https://www.noon.com/egypt-ar/search/?q=skincare", "PERF"),
+        ("noon_baby", "https://www.noon.com/egypt-ar/search/?q=diapers", "GROC"),
+        ("noon_sport", "https://www.noon.com/egypt-ar/search/?q=sneakers", "FASH"),
+        ("noon_auto", "https://www.noon.com/egypt-ar/search/?q=car+accessories", "TOOLS"),
+    ]
+    _ne_key, _ne_url, _ne_cat = _noon_extra_cats[run_counter % len(_noon_extra_cats)]
+    _ne_pg = (safe_int(cursors.get(_ne_key), default=0) % 4) + 1
+    cursors[_ne_key] = _ne_pg
+    noon_urls.append((f"{_ne_url}&{noon_sort}&limit=50&page={_ne_pg}", _ne_cat, _ne_key))
     for _q in _leads["noon"]:
         noon_urls.append((f"https://www.noon.com/egypt-ar/search/?q={urllib.parse.quote_plus(_q)}&limit=24", "GEN", "tg_lead"))
     noon_cat_bases = [
@@ -5492,7 +5535,7 @@ def _watchlist_run(items: List[dict], history: dict, state: dict, rules: dict, n
                     WATCH_DIAG["recently_alerted"] += 1
                     WATCH_DIAG["recently_alerted_" + _wid] += 1
                     continue
-                if state.get(wh[1:] + "x") or state.get(hashlib.md5(clean.encode()).hexdigest()[:16]):
+                if state.get(hashlib.md5(clean.encode()).hexdigest()[:16]):
                     WATCH_DIAG["already_sent_as_deal"] += 1
                     WATCH_DIAG["already_sent_" + _wid] += 1
                     continue
@@ -5841,7 +5884,7 @@ def main() -> None:
                     _out(diag, "user_blocked", it)
                     continue
 
-                prev_sent = state.get(deal_hash)
+                prev_sent = state.get(deal_hash) or state.get("w" + deal_hash[:15])
                 if prev_sent and it["price"] >= prev_sent.get("price", it["price"]) * REALERT_MIN_EXTRA_DROP_RATIO:
                     _out(diag, "recently_sent_14d", it)
                     continue

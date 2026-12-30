@@ -133,6 +133,7 @@ footer{padding:14px 14px 40px;font-size:11.5px;color:var(--mut);text-align:cente
 </header>
 
 <nav class="nav" id="nav" aria-label="أقسام الموقع"></nav>
+<div class="note hide" id="health"></div>
 
 <div class="filters">
   <div class="chips" id="chips"></div>
@@ -302,8 +303,23 @@ function filtered(list){
     const t = (x.title || x.label || "").toLowerCase();
     return (!cat || x.cat === cat) && (!q || t.includes(q));
   });
-  const key = {new: x => -(x.ts || 0), save: x => -(x.save_pct || x.drop_pct || x.gap_pct || 0), low: x => x.price || 0}[sort] || (x => 0);
+  const _ts = x => x.ts || (Array.isArray(x.rows) && x.rows.length ? Math.max(...x.rows.map(r => r.ts || 0)) : 0);
+  const _price = x => x.price || (Array.isArray(x.rows) && x.rows.length ? Math.min(...x.rows.map(r => r.price || Infinity)) : 0);
+  const key = {new: x => -_ts(x), save: x => -(x.save_pct || x.drop_pct || x.gap_pct || 0), low: x => _price(x)}[sort] || (x => 0);
   return out.slice().sort((a, b) => key(a) - key(b));
+}
+function renderHealth(h){
+  const el = $("#health");
+  if (!el || !h || !h.run) return;
+  const amz = Number(h.amazon_raw || 0), noon = Number(h.noon_raw || 0);
+  const amzBo = Number(h.amazon_backoff || 0), noonBo = Number(h.noon_backoff || 0);
+  const warn = amz === 0 || noon === 0 || amzBo >= 10 || noonBo >= 10;
+  el.className = "note" + (warn ? " w" : "");
+  const parts = ["آخر مسحة #" + fmt(h.run), "أمازون: " + fmt(amz) + " منتج", "نون: " + fmt(noon) + " منتج"];
+  if (h.sent != null) parts.push("مُرسل: " + fmt(h.sent));
+  if (amzBo >= 5) parts.push("تباطؤ أمازون " + amzBo.toFixed(0) + "ث");
+  if (noonBo >= 5) parts.push("تباطؤ نون " + noonBo.toFixed(0) + "ث");
+  el.textContent = (warn ? "⚠️ " : "✅ ") + parts.join(" · ");
 }
 function buildNav(){
   const cur = activeView().id;
@@ -351,8 +367,7 @@ load("data.json")
     D.verified = D.verified || D.deals || [];
     D.compare = D.compare || []; D.collecting = D.collecting || [];
     D.inflated = D.inflated || []; D.review = D.review || [];
-    // V52.27b: قسم «مراجعة» لازم يغطي كل صفوف تبويب المحتملة، مش بس السلة اللي التصدير بيسميها review.
-    // بنحسبه من possible ناقص السلتين التانيتين، فمفيش صف موجود ومش قابل للوصول.
+    // التوافق مع الملفات القديمة اللي كانت فيها مصفوفة possible مكررة بجانب السلال الثلاث
     if (Array.isArray(D.possible) && D.possible.length) {
       const key = x => String((x && x.link) || "").split("?")[0].replace(/\/+$/, "").toLowerCase();
       const skip = new Set();
@@ -361,6 +376,7 @@ load("data.json")
       D.review = D.possible.filter(x => !skip.has(key(x)));
     }
     $("#up").textContent = "آخر تحديث " + ago(j.generated);
+    renderHealth(j.health);
     if (!location.hash) history.replaceState(null, "", "#/" + VIEWS[0].id);
     render();
   })
