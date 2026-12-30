@@ -1384,6 +1384,61 @@ def check_site_export_compact() -> None:
         fail(f"عناصر compare ناقصها ts/price للفرز: {out.get('compare')}")
 
 
+def check_single_commit_state() -> None:
+    """كل مسحة بتعمل commit_state مرة واحدة بس في finally (منع الـ commit والـ deploy المكرر)."""
+    src = open(tracker.__file__, encoding="utf-8").read()
+    main_src = src.split("def main() -> None:", 1)[-1]
+    calls = main_src.count("commit_state(state, history, rules, market_index)")
+    if calls != 1:
+        fail(f"commit_state بيتنده {calls} مرات جوه main بدل مرة واحدة — ده بيضاعف حجم Git ويشغّل deploy مكرر")
+
+
+def check_loose_model_key() -> None:
+    """المطابقة المرنة بتربط نفس الموديل الإنجليزي مع الحفاظ التام على المقاس/السعة/الرام/المعالج."""
+    lm = tracker.loose_model_key
+    # يجب أن تتطابق
+    if not lm("TV|samsung|u8000h|plus||65inch|||") or lm("TV|samsung|u8000h|plus||65inch|||") != lm("TV|samsung|u8000h|||65inch|||"):
+        fail("loose_model_key فشل في ربط TV u8000h|plus مع u8000h لنفس المقاس 65inch")
+    if not lm("APPL|philips|fc9350|pro|||1.5l||") or lm("APPL|philips|fc9350|pro|||1.5l||") != lm("APPL|philips|fc9350|pro|||||"):
+        fail("loose_model_key فشل في ربط مكنسة fc9350 مع/بدون 1.5l")
+    if not lm("TV|toshiba|58m450rp|||58inch|||") or lm("TV|toshiba|58m450rp|||58inch|||") != lm("TV|toshiba|m450rp|||58inch|||"):
+        fail("loose_model_key فشل في توحيد بادئة مقاس الشاشة 58m450rp مع m450rp")
+    # يجب ألا تتطابق أبداً
+    if lm("TV|samsung|u8000h|||55inch|||") == lm("TV|samsung|u8000h|||65inch|||"):
+        fail("loose_model_key خلط مقاس شاشة 55 مع 65")
+    if not lm("MOB|samsung|a55||128gb||||8gb") or not lm("MOB|samsung|a55||256gb||||8gb") or lm("MOB|samsung|a55||128gb||||8gb") == lm("MOB|samsung|a55||256gb||||8gb"):
+        fail("loose_model_key خلط مساحة تخزين 128gb مع 256gb")
+    if lm("LAP|lenovo|15irh10||512gb|||i7|") == lm("LAP|lenovo|15irh10||512gb|||i5|"):
+        fail("loose_model_key خلط معالج i7 مع i5")
+    if lm("GROC|nescafe|gold||||200g||") != "" or lm("PERF|armaf|cdnim||||105ml||") != "":
+        fail("loose_model_key سمح بمطابقة مرنة في GROC/PERF — الحجم إلزامي هناك")
+    if lm("MOB|infinix|W:انفنكس-هوت||||||") != "":
+        fail("loose_model_key سمح بمفتاح عربي W: غير دقيق")
+
+
+def check_store_outage_alert() -> None:
+    """تنبيه تعطل المتجر بيطلع مرة واحدة عند 3 مسحات صفر، ورسالة تعافي مرة عند الرجوع."""
+    rules: dict = {}
+    real_sat = tracker.SAT
+    tracker.SAT = True
+    try:
+        m1 = tracker.check_store_outage_alerts(rules, {"noon": {"raw": 0}}, 100)
+        m2 = tracker.check_store_outage_alerts(rules, {"noon": {"raw": 0}}, 200)
+        m3 = tracker.check_store_outage_alerts(rules, {"noon": {"raw": 0}}, 300)
+        m4 = tracker.check_store_outage_alerts(rules, {"noon": {"raw": 0}}, 400)
+        if m1 or m2 or len(m3) != 1 or m4:
+            fail(f"تنبيه التعطل مش بيشتغل مرة واحدة عند المسحة 3: m1={len(m1)} m2={len(m2)} m3={len(m3)} m4={len(m4)}")
+        rt = tracker.sanitize_rules(dict(rules))
+        if rt.get("store_zero_streak", {}).get("noon") != 4:
+            fail(f"store_zero_streak مش بيتحفظ في sanitize_rules: {rt.get('store_zero_streak')}")
+        m5 = tracker.check_store_outage_alerts(rules, {"noon": {"raw": 300}}, 500)
+        m6 = tracker.check_store_outage_alerts(rules, {"noon": {"raw": 300}}, 600)
+        if len(m5) != 1 or m6 or rules.get("store_zero_streak"):
+            fail(f"تنبيه التعافي غلط: m5={len(m5)} m6={len(m6)} streaks={rules.get('store_zero_streak')}")
+    finally:
+        tracker.SAT = real_sat
+
+
 def main() -> None:
     _m, day_n = check(10, "uniform")
     _m2, night_n = check(23, "uniform")
@@ -1420,6 +1475,9 @@ def main() -> None:
     check_category_identity_fixes()
     check_watchlist_main_dedup()
     check_site_export_compact()
+    check_single_commit_state()
+    check_loose_model_key()
+    check_store_outage_alert()
     if tracker.EXP_AUDIT.get("ERROR_day_mode_not_applied"):
         fail(f"حارس الوضع سجل خطأ: {dict(tracker.EXP_AUDIT)}")
     if FAILS:
